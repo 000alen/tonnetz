@@ -309,7 +309,11 @@ class CompositionEngine:
         """Convert Key object to a LilyPond key signature."""
         names = self._FLAT_NAMES if self._prefers_flats(key) else self._SHARP_NAMES
         note_name = names[key.root.value]
-        mode = key.mode if key.mode in {"major", "minor"} else "major"
+        # Normalise mode aliases. Anything in the minor family → \minor.
+        if key.mode in {"minor", "natural_minor", "aeolian", "harmonic_minor", "melodic_minor"}:
+            mode = "minor"
+        else:
+            mode = "major"
         return f"{note_name} \\{mode}"
 
     def _note_to_lilypond(self, note) -> str:
@@ -355,7 +359,12 @@ class CompositionEngine:
     def _prefers_flats(self, key) -> bool:
         if key is None:
             return False
-        return (key.root.name(), key.mode) in self._FLAT_KEYS
+        mode = key.mode if key.mode in {"major", "minor"} else "major"
+        # Check both sharp and flat enharmonic spellings of the root.
+        sharp_name = key.root.name(prefer_flat=False)
+        flat_name = key.root.name(prefer_flat=True)
+        return ((sharp_name, mode) in self._FLAT_KEYS
+                or (flat_name, mode) in self._FLAT_KEYS)
 
     def _pitch_to_lilypond(self, pitch, section_key=None) -> str:
         """Convert Pitch to LilyPond pitch string with key-aware spelling.
