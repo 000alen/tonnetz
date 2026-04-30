@@ -52,18 +52,13 @@ class VoiceLeadingOptimizer:
         n_voices: int,
         range_low: Pitch,
         range_high: Pitch,
-        max_voicings: int = 100
+        max_voicings: int = 200
     ) -> list[Voicing]:
         """All possible voicings of chord within range.
 
-        Args:
-            chord: The chord to voice
-            n_voices: Number of voices
-            range_low: Lowest allowable pitch
-            range_high: Highest allowable pitch
-            max_voicings: Maximum number of voicings to return (for efficiency)
+        Ensures every chord tone appears at least once (coverage constraint).
+        Extra voices double chord tones at different octaves.
         """
-        # Generate all chord tones in extended range
         octave_low = range_low.octave - 1
         octave_high = range_high.octave + 1
         chord_tones = self._generate_chord_tones(chord, (octave_low, octave_high))
@@ -74,23 +69,59 @@ class VoiceLeadingOptimizer:
             if range_low.midi_number() <= tone.midi_number() <= range_high.midi_number()
         ]
 
-        if len(chord_tones) < n_voices:
+        if not chord_tones:
+            return []
+
+        chord_pcs = chord.pitch_classes
+        n_chord_tones = len(chord_pcs)
+
+        # Group available pitches by pitch class
+        by_pc: dict[int, list[Pitch]] = {}
+        for tone in chord_tones:
+            pc_val = tone.pitch_class.value
+            by_pc.setdefault(pc_val, []).append(tone)
+
+        # Ensure we have at least one pitch per chord tone
+        if len(by_pc) < n_chord_tones:
             return []
 
         voicings = []
+        pc_list = sorted(by_pc.keys())  # deterministic order
 
-        # Generate all combinations of n voices from chord tones
-        for combination in itertools.combinations_with_replacement(chord_tones, n_voices):
-            # Sort by pitch (ascending)
-            sorted_pitches = tuple(sorted(combination, key=lambda p: p.midi_number()))
+        # For each chord tone, pick one pitch (mandatory coverage)
+        # Then fill remaining voices with any chord tone (doublings)
+        mandatory_options = [by_pc[pc] for pc in pc_list]
+        n_extra = n_voices - n_chord_tones
 
-            # Check basic voice leading rules
-            if self._is_valid_voicing(sorted_pitches, range_low, range_high):
-                voicing = Voicing(sorted_pitches)
-                voicings.append(voicing)
+        if n_extra < 0:
+            # More chord tones than voices — pick subsets
+            for combo in itertools.combinations(pc_list, n_voices):
+                options = [by_pc[pc] for pc in combo]
+                for pitches in itertools.product(*options):
+                    sorted_pitches = tuple(sorted(pitches, key=lambda p: p.midi_number()))
+                    if self._is_valid_voicing(sorted_pitches, range_low, range_high):
+                        voicings.append(Voicing(sorted_pitches))
+                        if len(voicings) >= max_voicings:
+                            return voicings
+            return voicings
 
-                if len(voicings) >= max_voicings:
-                    break
+        # Generate mandatory coverage + doubling combinations
+        for mandatory in itertools.product(*mandatory_options):
+            if n_extra == 0:
+                sorted_pitches = tuple(sorted(mandatory, key=lambda p: p.midi_number()))
+                if self._is_valid_voicing(sorted_pitches, range_low, range_high):
+                    voicings.append(Voicing(sorted_pitches))
+                    if len(voicings) >= max_voicings:
+                        return voicings
+            else:
+                # Fill extra voices with any chord tone (doublings)
+                for extras in itertools.combinations_with_replacement(chord_tones, n_extra):
+                    all_pitches = list(mandatory) + list(extras)
+                    sorted_pitches = tuple(sorted(all_pitches, key=lambda p: p.midi_number()))
+                    if self._is_valid_voicing(sorted_pitches, range_low, range_high):
+                        voicings.append(Voicing(sorted_pitches))
+                        if len(voicings) >= max_voicings:
+                            return voicings
 
         return voicings[:max_voicings]
 
@@ -105,18 +136,32 @@ class VoiceLeadingOptimizer:
         if pitches[-1].midi_number() > range_high.midi_number():
             return False
 
-        # Check maximum span (no more than 2 octaves)
+        # Check maximum span (no more than 3 octaves for orchestral spread)
         span = pitches[-1].midi_number() - pitches[0].midi_number()
-        if span > 24:  # 2 octaves
+        if span > 36:
+            return False
+
+        # Minimum spread: voices must span at least an octave for 4+ voices
+        if len(pitches) >= 4 and span < 12:
             return False
 
         # Check for reasonable voice spacing (no more than octave between adjacent voices)
         for i in range(len(pitches) - 1):
             interval = pitches[i + 1].midi_number() - pitches[i].midi_number()
-            if interval > 12:  # More than an octave
+            if interval > 14:  # ~augmented 9th max gap
                 return False
 
         return True
+
+    def _voicing_spread_score(self, voicing: Voicing) -> float:
+        """Score a voicing by how well-spread the voices are. Lower = better."""
+        pitches = voicing.pitches
+        if len(pitches) < 2:
+            return 0.0
+        span = pitches[-1].midi_number() - pitches[0].midi_number()
+        # Ideal span for 4 voices is ~18-24 semitones (1.5-2 octaves)
+        ideal_span = 20
+        return abs(span - ideal_span) * 0.5
 
     def optimal_path(self, voicings_a: list[Voicing], voicings_b: list[Voicing]) -> tuple[Voicing, Voicing, int]:
         """Find pair of voicings minimizing total voice movement."""
@@ -220,9 +265,9 @@ class VoiceLeadingOptimizer:
         # dp[i][j] = (best_cost_to_reach_voicing_j_at_chord_i, previous_voicing_index)
         dp = [{} for _ in range(len(chords))]
 
-        # Initialize first chord
+        # Initialize first chord — prefer well-spread voicings
         for j, voicing in enumerate(all_voicings[0]):
-            dp[0][j] = (0, -1)
+            dp[0][j] = (self._voicing_spread_score(voicing), -1)
 
         # Fill DP table
         for i in range(1, len(chords)):
@@ -236,7 +281,8 @@ class VoiceLeadingOptimizer:
 
                     prev_cost, _ = dp[i - 1][k]
                     movement_cost = self._optimal_voice_permutation(prev_voicing, current_voicing)
-                    total_cost = prev_cost + movement_cost
+                    spread_cost = self._voicing_spread_score(current_voicing)
+                    total_cost = prev_cost + movement_cost + spread_cost
 
                     if total_cost < best_cost:
                         best_cost = total_cost

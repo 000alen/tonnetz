@@ -156,7 +156,7 @@ class TestVoiceLeadingOptimizer:
         empty_progression = self.optimizer.realize_progression([])
         assert empty_progression == []
 
-    def _skip_test_single_chord_progression(self):
+    def test_single_chord_progression(self):
         """Test progression with single chord."""
         c_major = Chord.major(PitchClass(0))
         progression = self.optimizer.realize_progression([c_major])
