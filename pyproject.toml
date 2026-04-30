@@ -12,6 +12,7 @@ dependencies = [
     "python-constraint>=1.4",
     "abjad>=3.20",
     "anthropic>=0.39",
+    "openai>=2.33.0",
 ]
 
 [project.scripts]

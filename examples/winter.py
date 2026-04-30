@@ -18,9 +18,9 @@ def compose_winter():
     print("═" * 60)
 
     # Check for API key
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        print("Error: ANTHROPIC_API_KEY environment variable not set")
-        print("Please set your Anthropic API key to use the Conductor agent.")
+    if not (os.getenv("ANTHROPIC_API_KEY") or os.getenv("OPENAI_API_KEY") or os.getenv("OPENCLAW_GATEWAY_TOKEN")):
+        print("Error: No API key found")
+        print("Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or OPENCLAW_GATEWAY_TOKEN")
         return
 
     # Initialize composition engine
