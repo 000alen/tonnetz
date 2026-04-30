@@ -886,6 +886,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "abjad" },
+    { name = "anthropic" },
     { name = "networkx" },
     { name = "numpy" },
     { name = "python-constraint" },
@@ -896,21 +897,18 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
 ]
-llm = [
-    { name = "anthropic" },
-]
 
 [package.metadata]
 requires-dist = [
     { name = "abjad", specifier = ">=3.20" },
-    { name = "anthropic", marker = "extra == 'llm'", specifier = ">=0.39" },
+    { name = "anthropic", specifier = ">=0.39" },
     { name = "networkx", specifier = ">=3.2" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "python-constraint", specifier = ">=1.4" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5" },
 ]
-provides-extras = ["llm", "dev"]
+provides-extras = ["dev"]
 
 [[package]]
 name = "typing-extensions"

@@ -115,6 +115,15 @@ class Pitch:
     def __ge__(self, other: Pitch) -> bool:
         return self.midi_number() >= other.midi_number()
 
+    def to_dict(self) -> dict:
+        """Serialize to dict for JSON/LLM context."""
+        return {
+            "pitch_class": self.pitch_class.name(),
+            "octave": self.octave,
+            "midi": self.midi_number(),
+            "name": self.name()
+        }
+
 
 @dataclass(frozen=True)
 class Interval:
