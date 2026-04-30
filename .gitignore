@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+
+# OS
+.DS_Store
+
+# Generated music artifacts
+*.ly
+*.midi
+*.mid
+*.pdf
+*.wav
+*.m4a
+*.mp3
+*.png
+
+# Scratch
+/tmp/
