@@ -262,9 +262,99 @@ class Score:
             "total_bars": self.total_bars()
         }
 
+    def compact_dict(
+        self,
+        *,
+        max_bars_per_section: int = 2,
+        max_notes_per_voice: int = 12,
+    ) -> dict:
+        """Compact serialization for LLM prompting.
+
+        The full score (with every 16th note) quickly becomes too large for
+        iterative LLM loops. This method produces a small but informative
+        summary that still lets an LLM critique structure, density, registers,
+        dynamics, and orchestration.
+        """
+
+        def _voice_stats(voice: Voice) -> dict:
+            pitches = [n.pitch for n in voice.notes if n.pitch]
+            midi = [p.midi_number() for p in pitches]
+
+            total_beats = sum(n.duration for n in voice.notes)
+            unique_pcs = sorted({p.pitch_class.name() for p in pitches})
+
+            # Show a small prefix of note tokens to make the critique concrete
+            token_notes = []
+            for n in voice.notes[:max_notes_per_voice]:
+                if n.pitch is None:
+                    token_notes.append({"r": n.duration})
+                else:
+                    token_notes.append({"p": n.pitch.name(), "d": n.duration, "o": n.ornament})
+
+            return {
+                "note_count": len(voice.notes),
+                "total_beats": total_beats,
+                "range_midi": [min(midi), max(midi)] if midi else None,
+                "unique_pitch_classes": unique_pcs,
+                "dynamics": [d.to_dict() for d in voice.dynamics[:6]],
+                "articulations": voice.articulations[:6],
+                "notes_preview": token_notes,
+            }
+
+        sections_out = []
+        for section in self.sections:
+            bars_preview = []
+
+            # Preview first + last bars (up to max_bars_per_section total)
+            first = section.bars[: max_bars_per_section // 2 or 1]
+            last = section.bars[-(max_bars_per_section - len(first)) :] if section.bars else []
+            preview_bars = first + [b for b in last if b not in first]
+
+            for bar in preview_bars:
+                bar_info = {"number": bar.number, "voices": {}}
+                for instr_name, voice in bar.voices.items():
+                    if voice.notes:
+                        bar_info["voices"][instr_name] = _voice_stats(voice)
+                bars_preview.append(bar_info)
+
+            sections_out.append({
+                "name": section.name,
+                "key": section.key.to_dict(),
+                "tempo": section.tempo,
+                "time_signature": list(section.time_signature),
+                "character": section.character,
+                "bars": section.total_bars(),
+                "bars_preview": bars_preview,
+            })
+
+        return {
+            "title": self.title,
+            "key": self.key.to_dict(),
+            "tempo": self.tempo,
+            "time_signature": list(self.time_signature),
+            "instruments": [instr.to_dict() for instr in self.instruments],
+            "sections": sections_out,
+            "total_bars": self.total_bars(),
+        }
+
     def to_json(self) -> str:
         """Serialize to JSON string."""
         return json.dumps(self.to_dict(), indent=2)
+
+    def compact_json(
+        self,
+        *,
+        max_bars_per_section: int = 2,
+        max_notes_per_voice: int = 12,
+    ) -> str:
+        """Compact JSON representation (see compact_dict)."""
+        return json.dumps(
+            self.compact_dict(
+                max_bars_per_section=max_bars_per_section,
+                max_notes_per_voice=max_notes_per_voice,
+            ),
+            indent=2,
+        )
 
     def summary(self) -> str:
         """Brief human-readable summary."""

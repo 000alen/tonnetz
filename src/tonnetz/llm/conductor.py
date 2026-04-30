@@ -33,7 +33,7 @@ from ..core.voice_leading import VoiceLeadingOptimizer
 class Conductor:
     """LLM agent that interprets natural language → tool calls."""
 
-    def __init__(self, score: Score, model: str = "claude-sonnet-4-20250514"):
+    def __init__(self, score: Score, model: str = "claude-opus-4-6"):
         self.score = score
         self.backend = "anthropic"  # or "openai"
 
@@ -41,12 +41,32 @@ class Conductor:
         openai_key = os.getenv("OPENAI_API_KEY")
         gateway_token = os.getenv("OPENCLAW_GATEWAY_TOKEN")
 
+        # If the gateway token isn't exported, try to read it from OpenClaw's local config.
+        if not gateway_token:
+            try:
+                cfg_path = os.path.expanduser("~/.openclaw/openclaw.json")
+                with open(cfg_path, "r") as f:
+                    cfg = json.load(f)
+                gateway_token = cfg.get("gateway", {}).get("auth", {}).get("token")
+            except Exception:
+                gateway_token = None
+
+        # Priority: Anthropic direct (Opus) > Gateway (Opus) > OpenAI
         if anthropic_key and HAS_ANTHROPIC:
             self.client = Anthropic(api_key=anthropic_key)
             self.backend = "anthropic"
+        elif gateway_token and HAS_OPENAI:
+            # Gateway routes to Opus via OpenClaw
+            self.client = OpenAI(
+                base_url="http://localhost:18789/v1",
+                api_key=gateway_token
+            )
+            self.model_override = "openclaw"
+            self.backend = "openai"
         elif openai_key and HAS_OPENAI:
             self.client = OpenAI(api_key=openai_key)
-            self.model_override = "gpt-4o"
+            # SOTA OpenAI fallback (only if gateway/Anthropic aren't available)
+            self.model_override = "gpt-5.2"
             self.backend = "openai"
         elif gateway_token and HAS_OPENAI:
             self.client = OpenAI(
@@ -117,42 +137,91 @@ class Conductor:
         return result_text if result_text else "Applied changes to score."
 
     def _call_openai(self, system_prompt: str) -> str:
-        # Convert Anthropic-style tools to OpenAI function format
-        functions = []
-        for tool in self.tools:
-            functions.append({
-                "type": "function",
-                "function": {
-                    "name": tool["name"],
-                    "description": tool.get("description", ""),
-                    "parameters": tool.get("input_schema", {"type": "object", "properties": {}})
-                }
-            })
+        """Call via OpenAI-compatible API using structured JSON output (no tool_use)."""
+        # Build tool documentation for the system prompt
+        tool_docs = self._tools_as_docs()
 
-        messages = [{"role": "system", "content": system_prompt}] + [
+        enhanced_prompt = system_prompt + "\n\n" + tool_docs
+
+        messages = [{"role": "system", "content": enhanced_prompt}] + [
             {"role": m["role"], "content": m["content"] if isinstance(m["content"], str) else json.dumps(m["content"])}
             for m in self.history
         ]
 
-        model = getattr(self, 'model_override', 'gpt-4o')
+        model = getattr(self, 'model_override', 'gpt-5.2')
         response = self.client.chat.completions.create(
             model=model,
             max_tokens=4096,
-            messages=messages,
-            tools=functions if functions else None
+            messages=messages
         )
 
         choice = response.choices[0]
         result_text = choice.message.content or ""
 
-        # Execute any tool calls
-        if choice.message.tool_calls:
-            for tc in choice.message.tool_calls:
-                args = json.loads(tc.function.arguments)
-                self._execute_tool(tc.function.name, args)
+        # Parse and execute JSON tool calls from the response
+        executed = self._parse_and_execute_json_calls(result_text)
 
         self.history.append({"role": "assistant", "content": result_text})
+        if executed:
+            return f"Applied {executed} tool calls. {result_text[:200]}"
         return result_text if result_text else "Applied changes to score."
+
+    def _tools_as_docs(self) -> str:
+        """Convert tool definitions to text documentation for the system prompt."""
+        lines = ["""TOOL CALLING INSTRUCTIONS:
+You MUST output tool calls as a JSON array in a ```json fenced block.
+Each call is an object with "tool" and "args" keys.
+Execute ALL needed tools in a single response. Example:
+
+```json
+[
+  {"tool": "create_section", "args": {"name": "intro", "bars": 8, "key_root": "C", "key_mode": "major"}},
+  {"tool": "set_progression", "args": {"section": "intro", "chords": ["I", "IV", "V", "I"]}}
+]
+```
+
+Available tools:"""]
+        for tool in self.tools:
+            name = tool["name"]
+            desc = tool.get("description", "")
+            schema = tool.get("input_schema", {})
+            props = schema.get("properties", {})
+            required = schema.get("required", [])
+            params = []
+            for pname, pinfo in props.items():
+                req = "REQUIRED" if pname in required else "optional"
+                ptype = pinfo.get("type", "any")
+                pdesc = pinfo.get("description", "")
+                params.append(f"    - {pname} ({ptype}, {req}): {pdesc}")
+            lines.append(f"\n* {name}: {desc}")
+            if params:
+                lines.extend(params)
+        return "\n".join(lines)
+
+    def _parse_and_execute_json_calls(self, text: str) -> int:
+        """Parse JSON tool calls from LLM response and execute them."""
+        import re
+        # Find JSON blocks
+        pattern = r'```json\s*\n(.*?)```'
+        matches = re.findall(pattern, text, re.DOTALL)
+
+        executed = 0
+        for match in matches:
+            try:
+                calls = json.loads(match)
+                if isinstance(calls, dict):
+                    calls = [calls]
+                if not isinstance(calls, list):
+                    continue
+                for call in calls:
+                    if isinstance(call, dict) and "tool" in call:
+                        tool_name = call["tool"]
+                        args = call.get("args", {})
+                        result = self._execute_tool(tool_name, args)
+                        executed += 1
+            except (json.JSONDecodeError, TypeError, KeyError):
+                continue
+        return executed
 
     def _system_prompt(self) -> str:
         """System prompt with music theory knowledge and current score state."""
@@ -164,7 +233,11 @@ MUSIC CONTEXT:
 - Focus on mathematical precision while maintaining musical expressiveness
 
 CURRENT SCORE STATE:
-{self.score.to_json()}
+{self.score.compact_json()}
+
+NOTE:
+- The score state above is intentionally COMPACT to keep the iterative loop fast.
+- If you need full details for a specific part, call get_section(name) or get_score_summary.
 
 AVAILABLE TOOLS:
 Use the tools to modify the score according to the user's instructions. You can:
@@ -423,14 +496,54 @@ Be musically intelligent - consider voice leading, harmonic rhythm, melodic shap
         if not sect:
             return f"Section '{section}' not found"
 
-        # Convert Roman numerals to Chord objects
-        chord_objects = []
-        for roman in chords:
+        def parse_chord_token(token: str) -> Chord:
+            """Parse either a Roman numeral (I, iv, V7) or a chord symbol (Fm, C7, Edim)."""
+            t = token.strip()
+            # 1) Roman numerals
             try:
-                chord = Chord.from_roman(roman, sect.key.root)
-                chord_objects.append(chord)
-            except ValueError as e:
-                return f"Invalid Roman numeral '{roman}': {e}"
+                # Prefer the richer harmonic generator parser when possible
+                return self.harmony_generator._roman_to_chord(t, sect.key.root)  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            try:
+                return Chord.from_roman(t, sect.key.root)
+            except Exception:
+                pass
+
+            # 2) Chord symbols
+            # Root is letters + optional accidental
+            root = t
+            quality = "major"
+            has7 = False
+
+            if t.endswith("7"):
+                has7 = True
+                root = t[:-1]
+
+            # dim / minor markers
+            if root.endswith("dim"):
+                quality = "diminished"
+                root = root[:-3]
+            elif root.endswith("m") and len(root) > 1:
+                quality = "minor"
+                root = root[:-1]
+
+            pc = PitchClass.from_name(root)
+            if has7:
+                # Only implement dominant 7 for now
+                return Chord.dominant_seventh(pc)
+            if quality == "minor":
+                return Chord.minor(pc)
+            if quality == "diminished":
+                return Chord.diminished(pc)
+            return Chord.major(pc)
+
+        chord_objects: list[Chord] = []
+        for tok in chords:
+            try:
+                chord_objects.append(parse_chord_token(tok))
+            except Exception as e:
+                return f"Invalid chord token '{tok}': {e}"
 
         # Generate optimal voicings for the progression
         try:
@@ -604,6 +717,21 @@ Be musically intelligent - consider voice leading, harmonic rhythm, melodic shap
             total_notes_generated = 0
             beats_per_bar = sect.time_signature[0] * (4 / sect.time_signature[1])
 
+            def _pick_voice_idx(v: Voicing) -> int:
+                # Prefer using the pitch already assigned to this instrument in the bar.
+                # If missing, map instrument family position to a voicing index.
+                name = voice.lower()
+                if not v.pitches:
+                    return 0
+                if "cello" in name or "bass" in name:
+                    return 0
+                if "viola" in name:
+                    return max(0, len(v.pitches) // 2 - 1)
+                if "violin ii" in name or "vln ii" in name:
+                    return max(0, len(v.pitches) - 2)
+                # Solo Violin / Violin I
+                return max(0, len(v.pitches) - 1)
+
             for bar in sect.bars:
                 # Get the current harmony from existing voices or create a simple chord
                 existing_voices = [v for v in bar.voices.values() if v.notes]
@@ -630,15 +758,30 @@ Be musically intelligent - consider voice leading, harmonic rhythm, melodic shap
                     pitches = [root_pitch, root_pitch + 4, root_pitch + 7]
                     voicing = Voicing(tuple(pitches))
 
+                # If the target instrument already has a sustained harmony note in this bar,
+                # use that pitch as the figuration anchor by putting it into the voicing.
+                existing_target = bar.get_voice(voice)
+                if existing_target and existing_target.notes:
+                    for n in existing_target.notes:
+                        if n.pitch and not n.is_rest:
+                            # Make sure anchor pitch exists in the voicing so voice_idx selection can hit it.
+                            if n.pitch not in voicing.pitches:
+                                voicing = Voicing(tuple(sorted((*voicing.pitches, n.pitch), key=lambda p: p.midi_number())))
+                            break
+
+                voice_idx = _pick_voice_idx(voicing)
+
                 # Generate figuration pattern
                 figuration_notes = []
 
-                if pattern == "tremolo":
-                    voice_idx = 0  # Use first voice for tremolo
-                    if voice_idx < len(voicing.pitches):
-                        figuration_notes = self.figuration_engine.tremolo(
-                            voicing, voice_idx, subdivisions, beats_per_bar
-                        )
+                if pattern in {"tremolo", "shake"}:
+                    figuration_notes = self.figuration_engine.tremolo(
+                        voicing, voice_idx, subdivisions, beats_per_bar
+                    )
+                elif pattern in {"shiver", "vivaldi_shiver", "cold_shiver"}:
+                    figuration_notes = self.figuration_engine.shiver(
+                        voicing, voice_idx, sect.key, max(subdivisions, 8), beats_per_bar
+                    )
                 elif pattern == "alberti":
                     figuration_notes = self.figuration_engine.alberti(voicing, beats_per_bar)
                 elif pattern == "arpeggiation":

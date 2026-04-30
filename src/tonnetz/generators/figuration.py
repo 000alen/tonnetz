@@ -35,6 +35,46 @@ class FigurationEngine:
 
         return [Note(pitch=pitch, duration=note_duration) for _ in range(total_notes)]
 
+    def shiver(
+        self,
+        voicing: Voicing,
+        voice_idx: int,
+        key: Key,
+        subdivisions: int = 8,
+        beats: float = 1.0,
+    ) -> List[Note]:
+        """Vivaldi-ish "cold shiver" tremolo with contour.
+
+        Instead of hammering one pitch, alternate between the target chord tone
+        and a nearby chord/diatonic neighbor, creating a biting, unstable
+        texture.
+        """
+        if voice_idx >= len(voicing.pitches):
+            raise ValueError(f"Voice index {voice_idx} out of range for voicing with {len(voicing.pitches)} voices")
+
+        base = voicing.pitches[voice_idx]
+
+        # Prefer a neighboring chord tone (next voice above). Otherwise, a small diatonic step.
+        sorted_pitches = sorted(voicing.pitches, key=lambda p: p.midi_number())
+        try:
+            base_pos = sorted_pitches.index(base)
+        except ValueError:
+            base_pos = 0
+
+        if base_pos + 1 < len(sorted_pitches):
+            neighbor = sorted_pitches[base_pos + 1]
+        else:
+            # crude diatonic-ish step: 1 or 2 semitones depending on mode
+            step = 1 if key.mode == "minor" else 2
+            neighbor = base + step
+
+        total_notes = max(1, round(beats * subdivisions))
+        note_duration = beats / total_notes
+
+        # Pattern: base-neighbor-base-base (gives a tiny accent on the return)
+        pattern = [base, neighbor, base, base]
+        return [Note(pitch=pattern[i % len(pattern)], duration=note_duration) for i in range(total_notes)]
+
     def alberti(self, voicing: Voicing, beats: float = 1.0) -> List[Note]:
         """Classic Alberti bass pattern: bottom-top-middle-top.
 

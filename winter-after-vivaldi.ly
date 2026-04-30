@@ -13,265 +13,26 @@ global = {
 soloviolin = {
   \global
   \clef treble
-  % Section: Shivering
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: solo_entry
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: wind_runs
-  c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 \pp 
-  c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 \f 
-  cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 cis'''16 
-  f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 
-  gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 gis'''16 
-  a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 a'''16 
-  c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 
-  c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 
-  % Section: chromatic_drift
-  \tempo 4 = 120
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: storm
-  \tempo 4 = 144
-  gis''4 \ff 
-  gis''4 
-  c'''4 
-  f'''8 
-  fis'''8 
-  c''''4 
 }
 
 violini = {
   \global
   \clef treble
-  % Section: Shivering
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: solo_entry
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: wind_runs
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: chromatic_drift
-  \tempo 4 = 120
-  \legato
-  gis,4 c4 c'4 f'4 
-  \legato
-  a,4 c4 c'4 f'4 
-  \legato
-  a,4 c4 c'4 e'4 
-  \legato
-  g,4 c4 c'4 e'4 
-  \legato
-  g,4 c4 c'4 dis'4 
-  \legato
-  f'4 a'4 c''4 f'4 
-  % Section: storm
-  \tempo 4 = 144
-  gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 
-  gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 
-  c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 
-  f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 
-  fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 
-  c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 
 }
 
 violinii = {
   \global
   \clef treble
-  % Section: Shivering
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: solo_entry
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: wind_runs
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: chromatic_drift
-  \tempo 4 = 120
-  \legato
-  gis,4 c4 c'4 f'4 
-  \legato
-  a,4 c4 c'4 f'4 
-  \legato
-  a,4 c4 c'4 e'4 
-  \legato
-  g,4 c4 c'4 e'4 
-  \legato
-  g,4 c4 c'4 dis'4 
-  \legato
-  f'4 f'4 f'4 f'4 
-  % Section: storm
-  \tempo 4 = 144
-  gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 
-  gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 
-  c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 
-  f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 
-  fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 
-  c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 
 }
 
 viola = {
   \global
   \clef alto
-  % Section: Shivering
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: solo_entry
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: wind_runs
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: chromatic_drift
-  \tempo 4 = 120
-  \legato
-  gis,4 gis,4 c'4 f'4 
-  \legato
-  a,4 a,4 c'4 f'4 
-  \legato
-  a,4 a,4 c'4 e'4 
-  \legato
-  g,4 g,4 c'4 e'4 
-  \legato
-  g,4 g,4 c'4 dis'4 
-  \legato
-  f'4 f'4 f'4 f'4 
-  % Section: storm
-  \tempo 4 = 144
-  gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 
-  gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 
-  c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 
-  f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 
-  fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 
-  c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 
 }
 
 cello = {
   \global
   \clef bass
-  % Section: Shivering
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: solo_entry
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: wind_runs
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  R1 % empty bar
-  % Section: chromatic_drift
-  \tempo 4 = 120
-  \legato
-  gis,4 gis,4 gis,4 f'4 
-  \legato
-  a,4 a,4 a,4 f'4 
-  \legato
-  a,4 a,4 a,4 e'4 
-  \legato
-  g,4 g,4 g,4 e'4 
-  \legato
-  g,4 g,4 g,4 dis'4 
-  \legato
-  f'4 f'4 f'4 f'4 
-  % Section: storm
-  \tempo 4 = 144
-  gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 
-  gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 gis''16 
-  c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 c'''16 
-  f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 f'''16 
-  fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 fis'''16 
-  c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 c''''16 
 }
 
 \score {
