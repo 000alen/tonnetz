@@ -4,11 +4,12 @@ All patterns output correct rhythms that sum to the bar duration.
 """
 
 from __future__ import annotations
-from typing import List, Optional
+from typing import List, Optional, Sequence
 import math
 
 from ..core.pitch import Pitch, PitchClass, Chord, Voicing
 from ..core.score import Note, Key
+from .rhythm import euclidean, to_durations
 
 
 class FigurationEngine:
@@ -297,6 +298,120 @@ class FigurationEngine:
                     break
 
         return notes
+
+    # ------------------------------------------------------------------ new APIs
+
+    def tremolo_contour(
+        self,
+        voicing: Voicing,
+        voice_idx: int,
+        key: Key,
+        beats: float = 1.0,
+        density: float = 8.0,
+    ) -> List[Note]:
+        """Tremolo that alternates a chord tone with its diatonic upper neighbor.
+
+        Args:
+            density: notes per beat
+        """
+        if not voicing.pitches:
+            return []
+        if voice_idx >= len(voicing.pitches):
+            raise ValueError(
+                f"Voice index {voice_idx} out of range for {len(voicing.pitches)}"
+            )
+        base = voicing.pitches[voice_idx]
+        neighbor = self._diatonic_upper_neighbor(base, key)
+
+        total = max(1, round(beats * density))
+        dur = beats / total
+        return [
+            Note(pitch=(base if i % 2 == 0 else neighbor), duration=dur)
+            for i in range(total)
+        ]
+
+    def vivaldi_shiver(
+        self,
+        voicing: Voicing,
+        key: Key,
+        beats: float = 1.0,
+        density: float = 16.0,
+        voice_idx: int | None = None,
+    ) -> List[Note]:
+        """Tight semitone neighbor alternation across a chord tone.
+
+        Voice index defaults to the highest voice (a violinist's "shiver").
+        """
+        if not voicing.pitches:
+            return []
+        if voice_idx is None:
+            voice_idx = len(voicing.pitches) - 1
+        base = voicing.pitches[voice_idx]
+        # Semitone above (chromatic neighbor) — Vivaldi-style biting friction.
+        neighbor = base + 1
+        total = max(1, round(beats * density))
+        dur = beats / total
+        return [
+            Note(pitch=(base if i % 2 == 0 else neighbor), duration=dur)
+            for i in range(total)
+        ]
+
+    def accomp_pattern(
+        self,
+        voicing: Voicing,
+        rhythm_pattern: Sequence[bool] | tuple[int, int],
+        beats: float = 1.0,
+        density: float = 4.0,
+    ) -> List[Note]:
+        """Broken-chord accompaniment driven by a Euclidean rhythm.
+
+        Args:
+            rhythm_pattern: either a boolean pattern OR a (pulses, slots) tuple
+                            interpreted via euclidean().
+            beats: total bar duration in beats.
+            density: slots-per-beat resolution (used only when rhythm_pattern
+                     is a (pulses, slots) tuple-less plain bool seq).
+        """
+        if not voicing.pitches:
+            return []
+
+        if (
+            isinstance(rhythm_pattern, tuple)
+            and len(rhythm_pattern) == 2
+            and all(isinstance(x, int) for x in rhythm_pattern)
+        ):
+            pulses, slots = rhythm_pattern
+            pattern = euclidean(pulses, slots)
+        else:
+            pattern = list(rhythm_pattern)
+
+        if not pattern:
+            return []
+
+        # Convert boolean pattern → durations spanning `beats` exactly.
+        slot_dur = beats / len(pattern)
+        durations = to_durations(pattern, slot_duration=slot_dur)
+        if not durations:
+            return []
+
+        sorted_pitches = sorted(voicing.pitches, key=lambda p: p.midi_number())
+        notes: List[Note] = []
+        for i, dur in enumerate(durations):
+            pitch = sorted_pitches[i % len(sorted_pitches)]
+            notes.append(Note(pitch=pitch, duration=dur))
+        return notes
+
+    def _diatonic_upper_neighbor(self, pitch: Pitch, key: Key) -> Pitch:
+        """Find the next scale step above `pitch` in `key`."""
+        scale = self._get_scale_intervals(key.mode)
+        # All pitch-class members of the key.
+        scale_pcs = {key.root.transpose(s).value for s in scale}
+        candidate_midi = pitch.midi_number() + 1
+        for _ in range(4):  # search up to a major third away
+            if candidate_midi % 12 in scale_pcs:
+                return Pitch(PitchClass(candidate_midi % 12), candidate_midi // 12 - 1)
+            candidate_midi += 1
+        return pitch + 2  # fallback: whole step
 
     def _get_scale_intervals(self, mode: str) -> List[int]:
         """Get semitone intervals for a mode."""

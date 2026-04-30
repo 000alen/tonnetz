@@ -1,7 +1,7 @@
-"""Optimal voice leading via orbifold geometry."""
+"""Optimal voice leading with per-voice register constraints + DP minimisation."""
 
 from __future__ import annotations
-from typing import ClassVar
+from typing import ClassVar, Sequence
 import itertools
 from dataclasses import dataclass
 
@@ -10,335 +10,271 @@ from .pitch import Pitch, PitchClass, Chord, Voicing
 
 @dataclass
 class VoiceRange:
-    """Range for a single voice."""
+    """Allowed register for a single voice (inclusive)."""
     low: Pitch
     high: Pitch
 
     def contains(self, pitch: Pitch) -> bool:
-        """Check if pitch is within range."""
         return self.low.midi_number() <= pitch.midi_number() <= self.high.midi_number()
+
+    def midi_low(self) -> int:
+        return self.low.midi_number()
+
+    def midi_high(self) -> int:
+        return self.high.midi_number()
 
 
 class VoiceLeadingOptimizer:
-    """Finds optimal voice leading between chord sequences.
+    """Per-voice register-constrained voice leading.
 
-    Based on Tymoczko's orbifold model and dynamic programming
-    over the voicing graph.
+    Voicings are ordered tuples: pitches[0] is the lowest voice, pitches[-1]
+    the highest. Each index has its own VoiceRange. The DP minimises total
+    semitone movement between successive chords with strict per-voice
+    register containment, no voice crossing, and full chord coverage.
     """
 
-    # Standard voice ranges
-    SOPRANO: ClassVar[VoiceRange] = VoiceRange(Pitch(PitchClass(0), 4), Pitch(PitchClass(7), 6))  # C4-G6
-    ALTO: ClassVar[VoiceRange] = VoiceRange(Pitch(PitchClass(7), 3), Pitch(PitchClass(2), 5))    # G3-D5
-    TENOR: ClassVar[VoiceRange] = VoiceRange(Pitch(PitchClass(0), 3), Pitch(PitchClass(7), 4))   # C3-G4
-    BASS: ClassVar[VoiceRange] = VoiceRange(Pitch(PitchClass(4), 2), Pitch(PitchClass(0), 4))    # E2-C4
+    # New defaults: bass → tenor → alto → soprano (index 0 is bass).
+    BASS: ClassVar[VoiceRange] = VoiceRange(Pitch(PitchClass(0), 2), Pitch(PitchClass(0), 4))    # C2-C4
+    TENOR: ClassVar[VoiceRange] = VoiceRange(Pitch(PitchClass(0), 3), Pitch(PitchClass(0), 5))   # C3-C5
+    ALTO: ClassVar[VoiceRange] = VoiceRange(Pitch(PitchClass(7), 3), Pitch(PitchClass(7), 5))    # G3-G5
+    SOPRANO: ClassVar[VoiceRange] = VoiceRange(Pitch(PitchClass(0), 4), Pitch(PitchClass(0), 6)) # C4-C6
 
-    SATB_RANGES: ClassVar[list[VoiceRange]] = [SOPRANO, ALTO, TENOR, BASS]
+    SATB_RANGES: ClassVar[list[VoiceRange]] = [BASS, TENOR, ALTO, SOPRANO]
 
     def __init__(self, n_voices: int = 4):
-        """Initialize optimizer."""
         self.n_voices = n_voices
 
-    def _generate_chord_tones(self, chord: Chord, octave_range: tuple[int, int]) -> list[Pitch]:
-        """Generate all chord tones within octave range."""
-        tones = []
-        for octave in range(octave_range[0], octave_range[1] + 1):
-            for pc in chord.pitch_classes:
-                tones.append(Pitch(pc, octave))
-        return sorted(tones, key=lambda p: p.midi_number())
+    # ------------------------------------------------------------------ helpers
+    def _default_ranges(self, n: int) -> list[VoiceRange]:
+        """Return n register slots (defaults = SATB for n=4)."""
+        if n == 4:
+            return list(self.SATB_RANGES)
+        if n == 3:
+            return [self.BASS, self.ALTO, self.SOPRANO]
+        if n == 2:
+            return [self.BASS, self.SOPRANO]
+        if n == 1:
+            return [self.SOPRANO]
+        # generic: stack overlapping octaves between C2 and C7
+        slots = []
+        bottom = 36  # C2
+        per = max(1, (84 - 36) // n)
+        for i in range(n):
+            lo_midi = bottom + i * per
+            hi_midi = min(96, lo_midi + 24)
+            lo_pc = PitchClass(lo_midi % 12)
+            hi_pc = PitchClass(hi_midi % 12)
+            slots.append(VoiceRange(
+                Pitch(lo_pc, lo_midi // 12 - 1),
+                Pitch(hi_pc, hi_midi // 12 - 1),
+            ))
+        return slots
 
+    def _candidates_for_voice(self, chord: Chord, vr: VoiceRange) -> list[Pitch]:
+        cands = set()
+        for octave in range(vr.low.octave - 1, vr.high.octave + 2):
+            for pc in chord.pitch_classes:
+                p = Pitch(pc, octave)
+                if vr.contains(p):
+                    cands.add(p)
+        return sorted(cands, key=lambda p: p.midi_number())
+
+    # --------------------------------------------------------- voicing generation
+    def _enumerate_voicings(
+        self,
+        chord: Chord,
+        ranges: Sequence[VoiceRange],
+        max_gap: int = 16,
+        max_voicings: int = 400,
+    ) -> list[Voicing]:
+        """All ordered voicings respecting per-voice registers + coverage."""
+        cands = [self._candidates_for_voice(chord, r) for r in ranges]
+        if any(not c for c in cands):
+            return []
+
+        n = len(ranges)
+        chord_pcs = chord.pitch_classes
+        n_required = len(chord_pcs)
+
+        results: list[Voicing] = []
+
+        # Branch-and-bound: pick voice 0..n-1 in order, prune crossing early.
+        def recurse(idx: int, picked: list[Pitch]):
+            if len(results) >= max_voicings:
+                return
+            if idx == n:
+                # Coverage check
+                if not chord_pcs.issubset({p.pitch_class for p in picked}):
+                    return
+                results.append(Voicing(tuple(picked)))
+                return
+
+            prev_midi = picked[-1].midi_number() if picked else -10_000
+            for p in cands[idx]:
+                m = p.midi_number()
+                if m < prev_midi:
+                    continue  # voice crossing
+                if picked and (m - prev_midi) > max_gap:
+                    continue  # too wide a gap
+                picked.append(p)
+                recurse(idx + 1, picked)
+                picked.pop()
+                if len(results) >= max_voicings:
+                    return
+
+        recurse(0, [])
+        return results
+
+    # --------------------------------------------------------------- public API
     def realize(
         self,
         chord: Chord,
         n_voices: int,
         range_low: Pitch,
         range_high: Pitch,
-        max_voicings: int = 200
+        max_voicings: int = 200,
     ) -> list[Voicing]:
-        """All possible voicings of chord within range.
+        """Generate ordered voicings for a single chord across a global range.
 
-        Ensures every chord tone appears at least once (coverage constraint).
-        Extra voices double chord tones at different octaves.
+        Used by external callers that don't care about per-voice slots.
+        Voices are split into n_voices equal sub-bands inside [range_low, range_high].
         """
-        octave_low = range_low.octave - 1
-        octave_high = range_high.octave + 1
-        chord_tones = self._generate_chord_tones(chord, (octave_low, octave_high))
-
-        # Filter to actual range
-        chord_tones = [
-            tone for tone in chord_tones
-            if range_low.midi_number() <= tone.midi_number() <= range_high.midi_number()
-        ]
-
-        if not chord_tones:
+        lo_midi = range_low.midi_number()
+        hi_midi = range_high.midi_number()
+        if hi_midi <= lo_midi or n_voices < 1:
             return []
 
-        chord_pcs = chord.pitch_classes
-        n_chord_tones = len(chord_pcs)
+        # Build n overlapping sub-bands so any chord tone in the global range
+        # remains reachable, but each voice still has positional bias.
+        span = hi_midi - lo_midi
+        slot = max(12, span // n_voices)
+        ranges: list[VoiceRange] = []
+        for i in range(n_voices):
+            sub_lo = lo_midi + (i * (span - slot)) // max(1, n_voices - 1) if n_voices > 1 else lo_midi
+            sub_hi = sub_lo + slot
+            sub_lo = max(lo_midi, sub_lo)
+            sub_hi = min(hi_midi, sub_hi)
+            ranges.append(VoiceRange(
+                Pitch(PitchClass(sub_lo % 12), sub_lo // 12 - 1),
+                Pitch(PitchClass(sub_hi % 12), sub_hi // 12 - 1),
+            ))
 
-        # Group available pitches by pitch class
-        by_pc: dict[int, list[Pitch]] = {}
-        for tone in chord_tones:
-            pc_val = tone.pitch_class.value
-            by_pc.setdefault(pc_val, []).append(tone)
+        return self._enumerate_voicings(chord, ranges, max_voicings=max_voicings)
 
-        # Ensure we have at least one pitch per chord tone
-        if len(by_pc) < n_chord_tones:
-            return []
-
-        voicings = []
-        pc_list = sorted(by_pc.keys())  # deterministic order
-
-        # For each chord tone, pick one pitch (mandatory coverage)
-        # Then fill remaining voices with any chord tone (doublings)
-        mandatory_options = [by_pc[pc] for pc in pc_list]
-        n_extra = n_voices - n_chord_tones
-
-        if n_extra < 0:
-            # More chord tones than voices — pick subsets
-            for combo in itertools.combinations(pc_list, n_voices):
-                options = [by_pc[pc] for pc in combo]
-                for pitches in itertools.product(*options):
-                    sorted_pitches = tuple(sorted(pitches, key=lambda p: p.midi_number()))
-                    if self._is_valid_voicing(sorted_pitches, range_low, range_high):
-                        voicings.append(Voicing(sorted_pitches))
-                        if len(voicings) >= max_voicings:
-                            return voicings
-            return voicings
-
-        # Generate mandatory coverage + doubling combinations
-        for mandatory in itertools.product(*mandatory_options):
-            if n_extra == 0:
-                sorted_pitches = tuple(sorted(mandatory, key=lambda p: p.midi_number()))
-                if self._is_valid_voicing(sorted_pitches, range_low, range_high):
-                    voicings.append(Voicing(sorted_pitches))
-                    if len(voicings) >= max_voicings:
-                        return voicings
-            else:
-                # Fill extra voices with any chord tone (doublings)
-                for extras in itertools.combinations_with_replacement(chord_tones, n_extra):
-                    all_pitches = list(mandatory) + list(extras)
-                    sorted_pitches = tuple(sorted(all_pitches, key=lambda p: p.midi_number()))
-                    if self._is_valid_voicing(sorted_pitches, range_low, range_high):
-                        voicings.append(Voicing(sorted_pitches))
-                        if len(voicings) >= max_voicings:
-                            return voicings
-
-        return voicings[:max_voicings]
-
-    def _is_valid_voicing(self, pitches: tuple[Pitch, ...], range_low: Pitch, range_high: Pitch) -> bool:
-        """Check if a voicing is valid."""
-        if not pitches:
-            return False
-
-        # Check range
-        if pitches[0].midi_number() < range_low.midi_number():
-            return False
-        if pitches[-1].midi_number() > range_high.midi_number():
-            return False
-
-        # Check maximum span (no more than 3 octaves for orchestral spread)
-        span = pitches[-1].midi_number() - pitches[0].midi_number()
-        if span > 36:
-            return False
-
-        # Minimum spread: voices must span at least an octave for 4+ voices
-        if len(pitches) >= 4 and span < 12:
-            return False
-
-        # Check for reasonable voice spacing (no more than octave between adjacent voices)
-        for i in range(len(pitches) - 1):
-            interval = pitches[i + 1].midi_number() - pitches[i].midi_number()
-            if interval > 14:  # ~augmented 9th max gap
-                return False
-
-        return True
-
-    def _voicing_spread_score(self, voicing: Voicing) -> float:
-        """Score a voicing by how well-spread the voices are. Lower = better."""
-        pitches = voicing.pitches
-        if len(pitches) < 2:
-            return 0.0
-        span = pitches[-1].midi_number() - pitches[0].midi_number()
-        # Ideal span for 4 voices is ~18-24 semitones (1.5-2 octaves)
-        ideal_span = 20
-        return abs(span - ideal_span) * 0.5
-
-    def optimal_path(self, voicings_a: list[Voicing], voicings_b: list[Voicing]) -> tuple[Voicing, Voicing, int]:
-        """Find pair of voicings minimizing total voice movement."""
+    def optimal_path(
+        self,
+        voicings_a: list[Voicing],
+        voicings_b: list[Voicing],
+    ) -> tuple[Voicing, Voicing, int]:
+        """Pick (va, vb) minimising positional voice-by-voice movement."""
         if not voicings_a or not voicings_b:
             raise ValueError("Cannot find path between empty voicing lists")
 
         best_a, best_b = voicings_a[0], voicings_b[0]
-        best_movement = float('inf')
-
-        for voicing_a in voicings_a:
-            for voicing_b in voicings_b:
-                if len(voicing_a.pitches) != len(voicing_b.pitches):
+        best_cost = float("inf")
+        for va in voicings_a:
+            for vb in voicings_b:
+                if len(va.pitches) != len(vb.pitches):
                     continue
+                cost = self._positional_movement(va, vb)
+                if cost < best_cost:
+                    best_cost = cost
+                    best_a, best_b = va, vb
+        return best_a, best_b, int(best_cost)
 
-                # Calculate optimal permutation of voices
-                movement = self._optimal_voice_permutation(voicing_a, voicing_b)
+    def _positional_movement(self, va: Voicing, vb: Voicing) -> int:
+        return sum(
+            abs(p1.midi_number() - p2.midi_number())
+            for p1, p2 in zip(va.pitches, vb.pitches)
+        )
 
-                if movement < best_movement:
-                    best_movement = movement
-                    best_a, best_b = voicing_a, voicing_b
-
-        return best_a, best_b, int(best_movement)
-
-    def _optimal_voice_permutation(self, voicing_a: Voicing, voicing_b: Voicing) -> int:
-        """Find optimal permutation of voices to minimize movement."""
-        if len(voicing_a.pitches) != len(voicing_b.pitches):
-            return float('inf')
-
-        n_voices = len(voicing_a.pitches)
-
-        # For small numbers of voices, try all permutations
-        if n_voices <= 6:
-            min_movement = float('inf')
-            for perm in itertools.permutations(voicing_b.pitches):
-                movement = sum(
-                    abs(p1.midi_number() - p2.midi_number())
-                    for p1, p2 in zip(voicing_a.pitches, perm)
-                )
-                min_movement = min(min_movement, movement)
-            return min_movement
-
-        # For larger numbers, use greedy assignment
-        return self._greedy_voice_assignment(voicing_a, voicing_b)
-
-    def _greedy_voice_assignment(self, voicing_a: Voicing, voicing_b: Voicing) -> int:
-        """Greedy voice assignment for large voice counts."""
-        a_pitches = list(voicing_a.pitches)
-        b_pitches = list(voicing_b.pitches)
-        total_movement = 0
-
-        while a_pitches and b_pitches:
-            # Find the pair with minimum movement
-            min_movement = float('inf')
-            best_a_idx, best_b_idx = 0, 0
-
-            for i, pitch_a in enumerate(a_pitches):
-                for j, pitch_b in enumerate(b_pitches):
-                    movement = abs(pitch_a.midi_number() - pitch_b.midi_number())
-                    if movement < min_movement:
-                        min_movement = movement
-                        best_a_idx, best_b_idx = i, j
-
-            total_movement += min_movement
-            a_pitches.pop(best_a_idx)
-            b_pitches.pop(best_b_idx)
-
-        return int(total_movement)
+    def _voicing_spread_score(self, voicing: Voicing) -> float:
+        pitches = voicing.pitches
+        if len(pitches) < 2:
+            return 0.0
+        span = pitches[-1].midi_number() - pitches[0].midi_number()
+        ideal = 7 * (len(pitches) - 1)  # ~ a fifth between adjacent voices
+        return abs(span - ideal) * 0.25
 
     def realize_progression(
         self,
         chords: list[Chord],
-        ranges: list[VoiceRange] | None = None
+        ranges: list[VoiceRange] | None = None,
     ) -> list[Voicing]:
-        """Optimally voice a full chord progression using dynamic programming."""
+        """Optimal per-voice-registered voice leading via DP.
+
+        Each voice has its own range. Voices are positional: pitches[i] is the
+        pitch played by voice i. Movement cost = sum of |delta| per voice.
+        """
         if not chords:
             return []
 
         if ranges is None:
-            if self.n_voices == 4:
-                ranges = self.SATB_RANGES
-            else:
-                # Create default ranges
-                total_range = Pitch(PitchClass(0), 2), Pitch(PitchClass(0), 6)  # C2-C6
-                ranges = [VoiceRange(total_range[0], total_range[1])] * self.n_voices
+            ranges = self._default_ranges(self.n_voices)
+        n = len(ranges)
 
-        # Generate all possible voicings for each chord
-        all_voicings = []
+        # Per-chord enumerate voicings.
+        all_voicings: list[list[Voicing]] = []
         for chord in chords:
-            # Use combined range for simplicity
-            low = min(r.low for r in ranges)
-            high = max(r.high for r in ranges)
-            voicings = self.realize(chord, self.n_voices, low, high)
+            voicings = self._enumerate_voicings(chord, ranges)
+            if not voicings:
+                # Relax coverage as a last resort so the pipeline keeps moving.
+                voicings = self._enumerate_voicings(chord, ranges, max_gap=24)
             if not voicings:
                 raise ValueError(f"No valid voicings found for chord {chord}")
-            all_voicings.append(voicings)
+            # Cap voicings: keep best-spread to bound DP.
+            voicings.sort(key=self._voicing_spread_score)
+            all_voicings.append(voicings[:120])
 
         if len(chords) == 1:
             return [all_voicings[0][0]]
 
-        # Dynamic programming
-        # dp[i][j] = (best_cost_to_reach_voicing_j_at_chord_i, previous_voicing_index)
-        dp = [{} for _ in range(len(chords))]
+        # DP minimising total positional movement.
+        # dp[i][j] = (cost, prev_index)
+        dp: list[dict[int, tuple[float, int]]] = [{} for _ in chords]
+        for j, v in enumerate(all_voicings[0]):
+            dp[0][j] = (self._voicing_spread_score(v), -1)
 
-        # Initialize first chord — prefer well-spread voicings
-        for j, voicing in enumerate(all_voicings[0]):
-            dp[0][j] = (self._voicing_spread_score(voicing), -1)
-
-        # Fill DP table
         for i in range(1, len(chords)):
-            for j, current_voicing in enumerate(all_voicings[i]):
-                best_cost = float('inf')
+            for j, cur in enumerate(all_voicings[i]):
+                best_cost = float("inf")
                 best_prev = -1
-
-                for k, prev_voicing in enumerate(all_voicings[i - 1]):
-                    if k not in dp[i - 1]:
-                        continue
-
+                spread = self._voicing_spread_score(cur)
+                for k, prev_v in enumerate(all_voicings[i - 1]):
                     prev_cost, _ = dp[i - 1][k]
-                    movement_cost = self._optimal_voice_permutation(prev_voicing, current_voicing)
-                    spread_cost = self._voicing_spread_score(current_voicing)
-                    total_cost = prev_cost + movement_cost + spread_cost
-
-                    if total_cost < best_cost:
-                        best_cost = total_cost
+                    move = self._positional_movement(prev_v, cur)
+                    total = prev_cost + move + spread
+                    if total < best_cost:
+                        best_cost = total
                         best_prev = k
+                dp[i][j] = (best_cost, best_prev)
 
-                if best_prev != -1:
-                    dp[i][j] = (best_cost, best_prev)
-
-        # Find best final voicing
-        final_chord_idx = len(chords) - 1
-        best_final_cost = float('inf')
-        best_final_voicing = -1
-
-        for j in dp[final_chord_idx]:
-            cost, _ = dp[final_chord_idx][j]
-            if cost < best_final_cost:
-                best_final_cost = cost
-                best_final_voicing = j
-
-        if best_final_voicing == -1:
-            raise ValueError("No valid voice leading path found")
-
-        # Reconstruct path
-        path = []
-        current_voicing = best_final_voicing
-        for i in range(len(chords) - 1, -1, -1):
-            path.append(all_voicings[i][current_voicing])
+        final = len(chords) - 1
+        best_j = min(dp[final].keys(), key=lambda jj: dp[final][jj][0])
+        path: list[Voicing] = []
+        j = best_j
+        for i in range(final, -1, -1):
+            path.append(all_voicings[i][j])
             if i > 0:
-                _, prev_voicing = dp[i][current_voicing]
-                current_voicing = prev_voicing
-
+                _, j = dp[i][j]
         path.reverse()
         return path
 
+    # ------------------------------------------------------------- diagnostics
     def check_parallels(self, v1: Voicing, v2: Voicing) -> list[str]:
-        """Detect parallel fifths and octaves."""
+        """Detect parallel fifths and octaves between two voicings."""
         if len(v1.pitches) != len(v2.pitches):
             return []
-
-        parallels = []
-
+        parallels: list[str] = []
         for i in range(len(v1.pitches)):
             for j in range(i + 1, len(v1.pitches)):
-                # Calculate intervals in both voicings
                 interval1 = (v1.pitches[j].midi_number() - v1.pitches[i].midi_number()) % 12
                 interval2 = (v2.pitches[j].midi_number() - v2.pitches[i].midi_number()) % 12
-
-                # Check for parallel motion
                 motion1 = v2.pitches[i].midi_number() - v1.pitches[i].midi_number()
                 motion2 = v2.pitches[j].midi_number() - v1.pitches[j].midi_number()
-
-                if motion1 == motion2 and motion1 != 0:  # Parallel motion
-                    if interval1 == interval2:
-                        if interval1 == 0:  # Unison/octave
-                            parallels.append(f"Parallel octaves: voices {i+1}-{j+1}")
-                        elif interval1 == 7:  # Perfect fifth
-                            parallels.append(f"Parallel fifths: voices {i+1}-{j+1}")
-
+                if motion1 == motion2 and motion1 != 0 and interval1 == interval2:
+                    if interval1 == 0:
+                        parallels.append(f"Parallel octaves: voices {i+1}-{j+1}")
+                    elif interval1 == 7:
+                        parallels.append(f"Parallel fifths: voices {i+1}-{j+1}")
         return parallels

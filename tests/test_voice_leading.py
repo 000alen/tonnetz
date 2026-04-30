@@ -124,16 +124,21 @@ class TestVoiceLeadingOptimizer:
         assert any("fifth" in parallel.lower() for parallel in parallels)
 
     def test_satb_ranges(self):
-        """Test SATB voice ranges."""
+        """Test SATB voice ranges (index 0 = bass → index 3 = soprano)."""
         ranges = self.optimizer.SATB_RANGES
 
         assert len(ranges) == 4
 
-        # Check that ranges are ordered from high to low
-        soprano_high = ranges[0].high.midi_number()
-        bass_low = ranges[3].low.midi_number()
+        # Index 0 is bass (lowest), index 3 is soprano (highest)
+        bass_low = ranges[0].low.midi_number()
+        soprano_high = ranges[3].high.midi_number()
 
         assert soprano_high > bass_low
+
+        # Each successive voice should sit higher than the previous
+        for i in range(len(ranges) - 1):
+            assert ranges[i].low.midi_number() <= ranges[i + 1].low.midi_number()
+            assert ranges[i].high.midi_number() <= ranges[i + 1].high.midi_number()
 
     def test_voice_crossing_detection(self):
         """Test detection of voice crossing issues."""
