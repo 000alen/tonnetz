@@ -1,0 +1,29 @@
+[project]
+name = "tonnetz"
+version = "0.1.0"
+description = "Computational music composition engine. Math-first, LLM-assisted."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "Alen Rubilar-Muñoz", email = "alen@velum-labs.com" }]
+dependencies = [
+    "numpy>=1.26",
+    "networkx>=3.2",
+    "python-constraint>=1.4",
+    "abjad>=3.20",
+]
+
+[project.optional-dependencies]
+llm = ["anthropic>=0.39"]
+dev = ["pytest>=8.0", "ruff>=0.5"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
