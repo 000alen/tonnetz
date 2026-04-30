@@ -143,27 +143,27 @@ class SymphonyComposer:
         return [
             MovementSpec(
                 name="I-Allegro",
-                plan=FormGraph.sonata(self.key_pc, self.mode, total_bars=48),
+                plan=FormGraph.sonata(self.key_pc, self.mode, total_bars=80),
                 tempo=132,
                 base_texture="sustained",
             ),
             MovementSpec(
                 name="II-Adagio",
                 plan=FormGraph.variations(
-                    self.key_pc, opp, n_variations=3, theme_bars=12,
+                    self.key_pc, opp, n_variations=4, theme_bars=20,
                 ),
                 tempo=60,
                 base_texture="alberti",
             ),
             MovementSpec(
                 name="III-Scherzo",
-                plan=FormGraph.scherzo_aba(self.key_pc, self.mode, total_bars=36),
+                plan=FormGraph.scherzo_aba(self.key_pc, self.mode, total_bars=72),
                 tempo=168,
                 base_texture="pizz",
             ),
             MovementSpec(
                 name="IV-Presto",
-                plan=FormGraph.rondo(self.key_pc, opp, total_bars=60),
+                plan=FormGraph.rondo(self.key_pc, opp, total_bars=100),
                 tempo=192,
                 base_texture="tremolo",
             ),

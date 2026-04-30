@@ -5,6 +5,8 @@ Wraps Conductor + Score + generators + LilyPond export + audio rendering.
 
 from __future__ import annotations
 import os
+import random
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -174,9 +176,17 @@ class CompositionEngine:
                 beats_per_bar = section.time_signature[0] * (4.0 / section.time_signature[1])
 
                 for bar in section.bars:
+                    # Bar-leading markup (tempo changes, fermatas, breath
+                    # marks, etc) emitted once per bar, on the first voice
+                    # only — these affect every staff and otherwise duplicate.
+                    leading_tokens: list[str] = []
+                    if bar.leading_markup and instr == instruments[0]:
+                        leading_tokens.extend(bar.leading_markup)
+
                     voice = bar.get_voice(instr)
                     if voice and voice.notes:
                         tokens: list[str] = []
+                        tokens.extend(leading_tokens)
                         # Bar-start dynamics
                         for dyn in voice.dynamics:
                             if dyn.beat_offset == 0.0:
@@ -187,7 +197,9 @@ class CompositionEngine:
                         lines.append("  " + " ".join(tokens))
                     else:
                         # empty bar = full-measure rest
-                        lines.append(f'  R1*{int(beats_per_bar)}/4 |')
+                        prefix = " ".join(leading_tokens)
+                        prefix = (prefix + " ") if prefix else ""
+                        lines.append(f'  {prefix}R1*{int(beats_per_bar)}/4 |')
 
             lines.append('}')
             lines.append('')
@@ -239,8 +251,14 @@ class CompositionEngine:
         if not durations:
             return []
 
+        attachments = list(getattr(note, "attachments", []) or [])
+
         if note.is_rest:
-            return [f"r{d}" for d in durations]
+            tokens = [f"r{d}" for d in durations]
+            # Attach rest-side markup (e.g. \fermata, \breathe) to the last token.
+            if attachments and tokens:
+                tokens[-1] = tokens[-1] + " " + " ".join(attachments)
+            return tokens
 
         pitch_str = self._pitch_to_lilypond(note.pitch, section_key)
         ornament_token = ""
@@ -254,6 +272,16 @@ class CompositionEngine:
             tail = ornament_token if i == len(durations) - 1 else ""
             tie = " ~" if (note.tie or i < len(durations) - 1) else ""
             tokens.append(f"{pitch_str}{d}{tail}{tie}".replace(" ", ""))
+
+        if attachments:
+            # Slur openers attach to the first token; everything else to the
+            # last token so it lands after the (possibly tied) note finishes.
+            openers = [a for a in attachments if a in ("\\(",)]
+            closers = [a for a in attachments if a not in ("\\(",)]
+            if openers and tokens:
+                tokens[0] = tokens[0] + " " + " ".join(openers)
+            if closers and tokens:
+                tokens[-1] = tokens[-1] + " " + " ".join(closers)
         return tokens
 
     def _split_duration(self, beats: float) -> list[str]:
@@ -595,3 +623,192 @@ class CompositionEngine:
     def get_available_instruments(self) -> list[str]:
         """Get list of instrument names in the score."""
         return self.score.get_instrument_names()
+
+
+# ============================================================================
+# MIDI humanizer
+# ============================================================================
+def _read_var_len(data: bytes, idx: int) -> tuple[int, int]:
+    """Read a Standard MIDI variable-length quantity. Returns (value, new_idx)."""
+    value = 0
+    while True:
+        byte = data[idx]
+        idx += 1
+        value = (value << 7) | (byte & 0x7F)
+        if byte < 0x80:
+            break
+    return value, idx
+
+
+def _write_var_len(value: int) -> bytes:
+    """Encode an int as a Standard MIDI variable-length quantity."""
+    if value < 0:
+        value = 0
+    buf = [value & 0x7F]
+    value >>= 7
+    while value > 0:
+        buf.insert(0, (value & 0x7F) | 0x80)
+        value >>= 7
+    return bytes(buf)
+
+
+def midi_humanize(
+    midi_path: str,
+    *,
+    timing_jitter_ticks: int = 5,
+    velocity_jitter: int = 5,
+    pitch_bend_cents: int = 5,
+    seed: int | None = 42,
+) -> str:
+    """Post-process a Standard MIDI file for more lifelike playback.
+
+    Applied:
+      * **Timing jitter**: each note-on event has its delta-time randomly
+        shifted by ±``timing_jitter_ticks``, so the ensemble is no longer
+        metronomic.
+      * **Velocity variation**: each note-on velocity is jittered by
+        ±``velocity_jitter`` (clamped to [1, 127]).
+      * **Vibrato pitch bend**: a single pitch-bend event of about
+        ±``pitch_bend_cents`` cents is inserted at the start of each
+        track, simulating a soft vibrato anchor (deterministic, so no
+        runaway pitch drift).
+
+    Writes back to ``midi_path`` (in place) and returns the path.
+    """
+    rng = random.Random(seed)
+
+    with open(midi_path, "rb") as f:
+        data = f.read()
+    if len(data) < 14 or data[:4] != b"MThd":
+        return midi_path  # Not a recognisable SMF — leave alone.
+
+    out = bytearray(data[:14])  # header chunk
+    idx = 14
+    while idx < len(data):
+        if data[idx:idx + 4] != b"MTrk":
+            # Unknown chunk — copy verbatim.
+            chunk_len = struct.unpack(">I", data[idx + 4:idx + 8])[0]
+            out.extend(data[idx:idx + 8 + chunk_len])
+            idx += 8 + chunk_len
+            continue
+        chunk_len = struct.unpack(">I", data[idx + 4:idx + 8])[0]
+        track_start = idx + 8
+        track_end = track_start + chunk_len
+        track_data = data[track_start:track_end]
+        new_track = _humanize_track(
+            track_data, rng,
+            timing_jitter_ticks=timing_jitter_ticks,
+            velocity_jitter=velocity_jitter,
+            pitch_bend_cents=pitch_bend_cents,
+        )
+        out.extend(b"MTrk")
+        out.extend(struct.pack(">I", len(new_track)))
+        out.extend(new_track)
+        idx = track_end
+
+    with open(midi_path, "wb") as f:
+        f.write(bytes(out))
+    return midi_path
+
+
+def _humanize_track(
+    track: bytes,
+    rng: random.Random,
+    *,
+    timing_jitter_ticks: int,
+    velocity_jitter: int,
+    pitch_bend_cents: int,
+) -> bytes:
+    """Walk a MIDI track byte stream and apply timing/velocity tweaks.
+
+    Returns rewritten track payload (the bytes that go between MTrk + length
+    and the next track, *without* the chunk header).
+    """
+    out = bytearray()
+    pos = 0
+    running_status = 0
+    inserted_bend = False
+
+    # Pitch bend amount: ~5 cents. PB range is ±2 semitones over [0, 16383]
+    # with 8192 = no bend. cents → pb units: 16384 / (4 * 100) = 40.96 / cent.
+    bend_units = max(1, int(round(pitch_bend_cents * 40.96)))
+    bend_value = 8192 + bend_units
+
+    while pos < len(track):
+        # Delta time
+        dt, pos = _read_var_len(track, pos)
+        if pos >= len(track):
+            break
+        status_byte = track[pos]
+        if status_byte < 0x80:
+            # Running status: reuse last status byte.
+            status = running_status
+            data_pos = pos
+        else:
+            status = status_byte
+            running_status = status
+            data_pos = pos + 1
+
+        # Insert one pitch bend at the very start (before the first event).
+        if not inserted_bend and 0x80 <= status <= 0xEF:
+            channel = status & 0x0F
+            pb_status = 0xE0 | channel
+            out.extend(_write_var_len(0))
+            out.append(pb_status)
+            out.append(bend_value & 0x7F)
+            out.append((bend_value >> 7) & 0x7F)
+            inserted_bend = True
+
+        msg_type = status & 0xF0
+
+        # Decode message length to know how many data bytes follow.
+        if msg_type in (0x80, 0x90, 0xA0, 0xB0, 0xE0):
+            length = 2
+        elif msg_type in (0xC0, 0xD0):
+            length = 1
+        elif status == 0xFF:
+            # Meta event: 0xFF type vlen data
+            meta_type = track[data_pos]
+            data_pos += 1
+            mlen, data_pos = _read_var_len(track, data_pos)
+            # Re-emit untouched.
+            out.extend(_write_var_len(dt))
+            out.append(0xFF)
+            out.append(meta_type)
+            out.extend(_write_var_len(mlen))
+            out.extend(track[data_pos:data_pos + mlen])
+            pos = data_pos + mlen
+            continue
+        elif status in (0xF0, 0xF7):
+            mlen, data_pos = _read_var_len(track, data_pos)
+            out.extend(_write_var_len(dt))
+            out.append(status)
+            out.extend(_write_var_len(mlen))
+            out.extend(track[data_pos:data_pos + mlen])
+            pos = data_pos + mlen
+            continue
+        else:
+            # Unknown status — bail by copying remainder verbatim.
+            out.extend(track[pos:])
+            return bytes(out)
+
+        # Channel message: data_pos points to the first data byte.
+        d_bytes = bytearray(track[data_pos:data_pos + length])
+
+        # Apply tweaks.
+        if msg_type == 0x90 and len(d_bytes) >= 2 and d_bytes[1] > 0:
+            # Note-on (real, not note-off via velocity 0).
+            jitter = rng.randint(-timing_jitter_ticks, timing_jitter_ticks)
+            new_dt = max(0, dt + jitter)
+            v_jit = rng.randint(-velocity_jitter, velocity_jitter)
+            d_bytes[1] = max(1, min(127, d_bytes[1] + v_jit))
+            out.extend(_write_var_len(new_dt))
+        else:
+            out.extend(_write_var_len(dt))
+
+        if status_byte >= 0x80:
+            out.append(status)
+        out.extend(d_bytes)
+        pos = data_pos + length
+
+    return bytes(out)

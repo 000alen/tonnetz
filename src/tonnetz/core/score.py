@@ -48,6 +48,10 @@ class Note:
     duration: float  # in beats (1.0 = quarter, 0.25 = 16th)
     tie: bool = False
     ornament: Optional[str] = None  # "trill", "mordent", "turn", etc.
+    # Free-form LilyPond tokens appended after the note (e.g. r"\(", r"\)",
+    # r"\fermata", r"\breathe", r"^\markup{\italic \"con sordino\"}"). Each
+    # entry is a single token string.
+    attachments: List[str] = field(default_factory=list)
 
     @property
     def is_rest(self) -> bool:
@@ -58,7 +62,8 @@ class Note:
             "pitch": self.pitch.to_dict() if self.pitch else None,
             "duration": self.duration,
             "tie": self.tie,
-            "ornament": self.ornament
+            "ornament": self.ornament,
+            "attachments": list(self.attachments),
         }
 
 
@@ -101,6 +106,10 @@ class Bar:
     """One measure containing voices."""
     number: int
     voices: Dict[str, Voice] = field(default_factory=dict)  # instrument_name -> Voice
+    # Bar-level markup that should appear once at the start of the bar,
+    # outside any specific voice (tempo changes, rehearsal marks, etc).
+    # Each entry is a raw LilyPond token string (e.g. r"\tempo 4 = 58").
+    leading_markup: List[str] = field(default_factory=list)
 
     def add_voice(self, instrument: str) -> Voice:
         """Add a new voice for the given instrument."""

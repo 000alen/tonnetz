@@ -56,6 +56,10 @@ from ..core import nonchord as nct
 from ..core import cadences as cad
 from ..core import modulation as mod
 from ..core import information as info
+from ..core import conversation as conv
+from ..core import melody_craft as mc
+from ..core import expression as expr
+from ..core.chord_extensions import ExtendedChord
 
 
 # ---------------------------------------------------------------- ranges
@@ -280,6 +284,7 @@ class ArtComposer:
         beats_per_bar = float(self.time_signature[0])
 
         events = self._harmonic_rhythm_plan(plan, beats_per_bar)
+        events = self._enrich_progression(events, plan)
         chord_stream = [ev.chord for ev in events]
         try:
             voicings = self.optimizer.realize_progression(chord_stream)
@@ -290,10 +295,16 @@ class ArtComposer:
 
         scale_asc, scale_desc = self._scales_for(plan.key)
 
-        # Compose melody first so the bass can move contrary to it.
+        # 1) Build a memorable theme via melody_craft for the OPENING phrase
+        #    of the A section (so the listener gets a clean first impression),
+        #    then fall back to the motif-based generator for the rest.
         melody_per_bar = self._compose_melody(
             plan, events, scale_asc, scale_desc, beats_per_bar,
         )
+        if plan.name == "A":
+            melody_per_bar = self._inject_craft_theme(
+                plan, melody_per_bar, beats_per_bar,
+            )
         melody_per_bar = self._enforce_peak(plan, melody_per_bar, beats_per_bar)
 
         bass_per_bar = self._compose_bass_line(
@@ -301,6 +312,22 @@ class ArtComposer:
         )
         inner_per_bar = self._compose_inner_voices(
             plan, events, voicings, beats_per_bar,
+        )
+
+        # 2) Contrapuntal conversation: in the B section, Violin I echoes a
+        #    fragment of the solo (delayed by 2 bars, transposed down an
+        #    octave + inverted) — the second voice answering the first.
+        if plan.name == "B" and len(melody_per_bar) >= 6:
+            inner_per_bar = self._add_voice_conversation(
+                inner_per_bar, melody_per_bar, plan,
+            )
+
+        # 3) Slur marks: every 4-bar phrase in the solo gets a phrasing slur.
+        self._add_phrase_slurs(melody_per_bar, plan)
+
+        # 4) Orchestration markup (con sordino, pizz, arco, morendo, ...).
+        self._add_orchestration_markup(
+            plan, melody_per_bar, bass_per_bar, inner_per_bar,
         )
 
         dyn_plan = self._dynamic_plan(plan)
@@ -316,6 +343,11 @@ class ArtComposer:
                 dyn=dyn_plan[bar_idx],
                 beats_per_bar=beats_per_bar,
             )
+
+        # 5) Rubato / tempo curves on the bar objects: ritardando before
+        #    cadences, fermata + a tempo at section starts, accelerando
+        #    into the climax, breath marks between phrases.
+        self._add_rubato_marks(section, plan)
 
     # ----------------------------------------------------- harmonic rhythm
     def _harmonic_rhythm_plan(
@@ -1021,10 +1053,12 @@ class ArtComposer:
                 base = prev_pitch if prev_pitch else Pitch(tonic_pc, 5)
                 pitch = self._nearest_pc(tonic_pc, base)
                 pitch = self._clip_violin(pitch)
-                # Sparse: rest + sustained note.
+                # Sparse: rest + sustained note. Don't tie across the bar
+                # line — the next bar starts with a rest and an unterminated
+                # tie produces a LilyPond warning.
                 per_bar.append([
                     Note(None, 1.0),
-                    Note(pitch, 2.0, tie=True),
+                    Note(pitch, 2.0),
                 ])
                 prev_pitch = pitch
                 continue
@@ -1524,6 +1558,323 @@ class ArtComposer:
             if d <= 1e-6:
                 break
             voice.add_note(n.pitch, d, tie=n.tie, ornament=n.ornament)
+            # Carry over any attachments (slur markers, markup, fermatas).
+            atts = list(getattr(n, "attachments", []) or [])
+            if atts:
+                voice.notes[-1].attachments.extend(atts)
             total += d
         if total < beats_per_bar - 1e-6:
             voice.add_rest(beats_per_bar - total)
+
+    # =========================================================== rich harmony
+    def _enrich_progression(
+        self,
+        events: List[HarmonicEvent],
+        plan: ArtSectionPlan,
+    ) -> List[HarmonicEvent]:
+        """Upgrade selected chord events with extensions / chromatic flavour.
+
+        Specifically:
+          * Cadence-approach dominants become V7 (richer pull to tonic).
+          * Emotional peaks (climax bar, A_prime opening) get a maj7 lift.
+          * B section opening gets a Neapolitan 6th (the most surprising
+            chord in tonal music — bII in first inversion).
+          * A_prime climax is preceded by an Italian augmented-6th → V → I,
+            the most dramatic cadence in the tonal idiom.
+        """
+        if not events:
+            return events
+        out = [HarmonicEvent(e.bar, e.beat, e.duration, e.chord, e.cadential)
+               for e in events]
+        key_root = plan.key.root
+        is_minor = plan.key.mode in ("minor", "natural_minor", "aeolian")
+
+        # 1) Promote cadence-prep dominants to V7.
+        for ev in out:
+            if not ev.cadential:
+                continue
+            # Identify the dominant: chord whose root is V (tonic + 7).
+            try:
+                root = ev.chord.root()
+            except Exception:
+                continue
+            if root.value == key_root.transpose(7).value:
+                # Replace with dominant 7th.
+                ev.chord = ExtendedChord.dominant_seventh(root).as_chord()
+
+        # 2) maj7 lift on the climax bar.
+        climax = self._climax_bar(plan)
+        for ev in out:
+            if ev.bar == climax and ev.beat == 0.0:
+                try:
+                    root = ev.chord.root()
+                except Exception:
+                    continue
+                if not is_minor and root.value == key_root.value:
+                    # I -> Imaj7 at the peak — luminous, bittersweet.
+                    ev.chord = ExtendedChord.major_seventh(root).as_chord()
+                    break
+
+        # 3) Neapolitan 6th opening the B section.
+        if plan.name == "B" and out:
+            n6 = ExtendedChord.neapolitan(plan.key.root).as_chord()
+            # Place on the very first event so it gets full duration.
+            first = out[0]
+            first.chord = n6
+
+        # 4) Italian +6 → V → I at A_prime climax.
+        if plan.name == "A_prime":
+            # Inject It+6 one beat before the climax bar (bumping into V).
+            it6 = ExtendedChord.italian_augmented_sixth(plan.key.root).as_chord()
+            cb = climax
+            if cb >= 1:
+                # Replace the chord on (cb-1) — the approach bar — with It+6.
+                for ev in out:
+                    if ev.bar == cb - 1 and ev.beat == 0.0:
+                        ev.chord = it6
+                        ev.cadential = ev.cadential or "AUG6"
+                        break
+        return out
+
+    # ===================================================== conversation
+    def _add_voice_conversation(
+        self,
+        inner_per_bar: List[Dict[str, List[Note]]],
+        melody_per_bar: List[List[Note]],
+        plan: ArtSectionPlan,
+    ) -> List[Dict[str, List[Note]]]:
+        """Make Violin I echo a 2-bar fragment of the solo line.
+
+        Picks a short fragment from bars 2-3 of the section and re-emits it
+        in Violin I two bars later, transposed down an octave and inverted
+        — Violin I "answering" the solo's question.
+        """
+        n = plan.bars
+        if n < 6:
+            return inner_per_bar
+        # Build a sparse per-bar list for Violin I that we will overwrite.
+        v1_existing: List[List[Note]] = [
+            list(inner_per_bar[i].get("Violin I", [])) for i in range(n)
+        ]
+        # Source phrase: bars 2-3 of the solo melody.
+        src_start, src_end = 2, 3
+        v1_new = conv.echo(
+            source_per_bar=melody_per_bar,
+            target_per_bar=v1_existing,
+            source_start_bar=src_start,
+            source_end_bar=src_end,
+            delay_bars=2,
+            transposition=-12,
+            invert=True,
+        )
+        # Clip the echoed bars to violin-I range and re-attach.
+        beats_per_bar = float(self.time_signature[0])
+        out = [dict(d) for d in inner_per_bar]
+        for bar_idx in range(src_start + 2, min(src_end + 2 + 1, n)):
+            clipped: List[Note] = []
+            total = 0.0
+            for note in v1_new[bar_idx]:
+                if total + note.duration > beats_per_bar + 1e-6:
+                    break
+                if note.pitch is None:
+                    clipped.append(note)
+                else:
+                    p = self._clip_inner("Violin I", note.pitch)
+                    clipped.append(Note(p, note.duration, tie=note.tie,
+                                        ornament=note.ornament))
+                total += note.duration
+            if total < beats_per_bar - 1e-6:
+                clipped.append(Note(None, beats_per_bar - total))
+            out[bar_idx]["Violin I"] = clipped
+        return out
+
+    # ===================================================== slur marks
+    def _add_phrase_slurs(
+        self,
+        melody_per_bar: List[List[Note]],
+        plan: ArtSectionPlan,
+    ) -> None:
+        """Attach LilyPond phrasing slurs to each 4-bar phrase of the solo."""
+        for ph in plan.phrases:
+            start, end = ph.start, ph.end
+            # Find first sounding note in the phrase.
+            first_idx: tuple[int, int] | None = None
+            last_idx: tuple[int, int] | None = None
+            for b in range(start, end + 1):
+                if b >= len(melody_per_bar):
+                    break
+                for j, n in enumerate(melody_per_bar[b]):
+                    if n.pitch is not None:
+                        if first_idx is None:
+                            first_idx = (b, j)
+                        last_idx = (b, j)
+            if first_idx is None or last_idx is None:
+                continue
+            fb, fj = first_idx
+            lb, lj = last_idx
+            # We attach slur tokens to a *fresh* Note so we don't mutate
+            # the existing one across bar boundaries.
+            old = melody_per_bar[fb][fj]
+            opened = Note(old.pitch, old.duration, tie=old.tie, ornament=old.ornament,
+                          attachments=list(old.attachments) + ["\\("])
+            melody_per_bar[fb][fj] = opened
+            old = melody_per_bar[lb][lj]
+            closed = Note(old.pitch, old.duration, tie=old.tie, ornament=old.ornament,
+                          attachments=list(old.attachments) + ["\\)"])
+            melody_per_bar[lb][lj] = closed
+
+    # ============================================== orchestration markup
+    def _add_orchestration_markup(
+        self,
+        plan: ArtSectionPlan,
+        melody_per_bar: List[List[Note]],
+        bass_per_bar: List[List[Note]],
+        inner_per_bar: List[Dict[str, List[Note]]],
+    ) -> None:
+        """Attach string-technique markup to the first sounding note of
+        specific instruments at section start (con sordino / pizz / arco /
+        vibrato espressivo / morendo)."""
+
+        def attach_to_first(per_bar: List[List[Note]] | List[Dict[str, List[Note]]],
+                            instr: str | None,
+                            text: str) -> None:
+            for bar_idx, bar in enumerate(per_bar):
+                seq = bar if isinstance(bar, list) else bar.get(instr or "", [])
+                for j, n in enumerate(seq):
+                    if n.pitch is not None:
+                        new = Note(n.pitch, n.duration, tie=n.tie,
+                                   ornament=n.ornament,
+                                   attachments=list(n.attachments) + [text])
+                        seq[j] = new
+                        return
+
+        if plan.name == "A":
+            # Cello opens muted, intimate.
+            attach_to_first(bass_per_bar, None,
+                            r'^\markup{\italic "con sordino"}')
+        elif plan.name == "B":
+            # Cello switches to pizzicato, fewer voices.
+            attach_to_first(bass_per_bar, None,
+                            r'^\markup{\italic "pizz."}')
+            # Mark vibrato espressivo on the solo at the climax bar.
+            climax = self._climax_bar(plan)
+            if 0 <= climax < len(melody_per_bar):
+                for j, n in enumerate(melody_per_bar[climax]):
+                    if n.pitch is not None:
+                        new = Note(n.pitch, n.duration, tie=n.tie,
+                                   ornament=n.ornament,
+                                   attachments=list(n.attachments)
+                                   + [r'^\markup{\italic "vibrato espressivo"}'])
+                        melody_per_bar[climax][j] = new
+                        break
+        else:  # A_prime
+            # Cello returns to arco; coda gets morendo on the solo.
+            attach_to_first(bass_per_bar, None,
+                            r'^\markup{\italic "arco"}')
+            # Find first coda bar of the solo.
+            for ph in plan.phrases:
+                if ph.role != "coda":
+                    continue
+                if ph.start < len(melody_per_bar):
+                    for j, n in enumerate(melody_per_bar[ph.start]):
+                        if n.pitch is not None:
+                            new = Note(n.pitch, n.duration, tie=n.tie,
+                                       ornament=n.ornament,
+                                       attachments=list(n.attachments)
+                                       + [r'^\markup{\italic "morendo"}'])
+                            melody_per_bar[ph.start][j] = new
+                            break
+                break
+
+    # ===================================================== rubato marks
+    def _add_rubato_marks(self, section: Section, plan: ArtSectionPlan) -> None:
+        """Insert tempo / fermata / breath markings on the right bars."""
+        n = len(section.bars)
+        if n == 0:
+            return
+        base_tempo = self.tempo
+        slow_tempo = max(40, base_tempo - 8)
+        accel_tempo = base_tempo + 6
+
+        # 1) "a tempo" at the start of every section so any preceding
+        # ritardando is reset cleanly.
+        section.bars[0].leading_markup.append(rf"\tempo 4 = {base_tempo}")
+
+        # 2) Ritardando before the section's final cadence (last 2 bars).
+        # We use \tempo with a string + new tempo, which LilyPond renders
+        # as a metronome change with text — robust across versions.
+        if n >= 2:
+            section.bars[-2].leading_markup.append(r'\tempo \markup{\italic "rit."}')
+            section.bars[-1].leading_markup.append(rf"\tempo 4 = {slow_tempo}")
+
+        # 3) Accelerando into the B-section climax.
+        if plan.name == "B":
+            climax = self._climax_bar(plan)
+            if 1 <= climax < n - 1:
+                section.bars[max(0, climax - 1)].leading_markup.append(
+                    r'\tempo \markup{\italic "accel."}'
+                )
+                section.bars[climax].leading_markup.append(rf"\tempo 4 = {accel_tempo}")
+
+        # 4) Fermata on the last note of A_prime (final-bar held tonic).
+        if plan.name == "A_prime":
+            last_bar = section.bars[-1]
+            for voice in last_bar.voices.values():
+                for j in range(len(voice.notes) - 1, -1, -1):
+                    if voice.notes[j].pitch is not None:
+                        voice.notes[j].attachments.append(r"\fermata")
+                        break
+
+        # 5) Breath marks at phrase boundaries (between phrases).
+        for i, ph in enumerate(plan.phrases[:-1]):
+            br_bar = ph.end
+            if 0 <= br_bar < n:
+                # Attach \breathe to the last solo note of the bar.
+                solo = section.bars[br_bar].voices.get("Solo Violin")
+                if solo:
+                    for j in range(len(solo.notes) - 1, -1, -1):
+                        if solo.notes[j].pitch is not None:
+                            solo.notes[j].attachments.append(r"\breathe")
+                            break
+
+    # ===================================================== craft theme inject
+    def _inject_craft_theme(
+        self,
+        plan: ArtSectionPlan,
+        melody_per_bar: List[List[Note]],
+        beats_per_bar: float,
+    ) -> List[List[Note]]:
+        """Replace the first 4 bars of the A-section solo with a hummable
+        theme from melody_craft.generate_theme.
+
+        The theme repeats its opening rhythm, has one stepwise high point,
+        and ends on a stable chord tone — producing a clean first
+        impression for the listener.
+        """
+        n = plan.bars
+        if n < 4:
+            return melody_per_bar
+        bars_to_replace = min(4, n - 1)
+        phrase_beats = bars_to_replace * beats_per_bar
+        try:
+            theme = mc.generate_theme(
+                key=plan.key,
+                chord_progression=list(plan.chords),
+                phrase_length=phrase_beats,
+                character="tender",
+                time_signature=self.time_signature,
+                register_floor_midi=60,
+                register_ceiling_midi=84,
+            )
+        except Exception:
+            return melody_per_bar
+        if not theme:
+            return melody_per_bar
+        # Pack the flat theme into bars.
+        bar_lens = [beats_per_bar] * bars_to_replace
+        repacked = conv._repack_into_bars(theme, bar_lens)
+        out = [list(b) for b in melody_per_bar]
+        for i, bar in enumerate(repacked):
+            if i < len(out):
+                out[i] = bar
+        return out

@@ -26,7 +26,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from tonnetz.composers.art_composer import ArtComposer
-from tonnetz.engine import CompositionEngine
+from tonnetz.engine import CompositionEngine, midi_humanize
 
 
 VIOLIN_MAX_MIDI = 96   # C7
@@ -78,6 +78,26 @@ def main(basename: str = "art-piece") -> None:
         assert kw in text, f"missing {kw!r} in {ly_path}"
     print("[lilypond] midiInstrument tags present")
 
+    # 4b) New-feature checklist: every advertised marking must appear.
+    feature_checks = [
+        ("phrasing slur open",  r"\("),
+        ("phrasing slur close", r"\)"),
+        ("ritardando",          "rit."),
+        ("accelerando",         "accel."),
+        ("a tempo / tempo set", r"\tempo 4 ="),
+        ("fermata",             r"\fermata"),
+        ("breath mark",         r"\breathe"),
+        ("con sordino",         "con sordino"),
+        ("pizzicato",           "pizz."),
+        ("arco",                "arco"),
+        ("morendo",             "morendo"),
+    ]
+    missing = [n for n, t in feature_checks if t not in text]
+    if missing:
+        print(f"[features] MISSING markings: {missing}")
+    else:
+        print("[features] every advertised marking present ✓")
+
     # 5) lilypond → PDF + MIDI
     if _has("lilypond"):
         print("[lilypond] rendering PDF + MIDI ...")
@@ -97,7 +117,18 @@ def main(basename: str = "art-piece") -> None:
     wav_path = out_dir / f"{basename}.wav"
     m4a_path = out_dir / f"{basename}.m4a"
 
-    # 6) MIDI → WAV via timidity
+    # 6a) Humanize MIDI: ±5-tick timing, ±5 velocity, soft pitch bend.
+    if midi_path.exists():
+        try:
+            midi_humanize(str(midi_path),
+                          timing_jitter_ticks=5,
+                          velocity_jitter=5,
+                          pitch_bend_cents=5)
+            print(f"[humanize] post-processed {midi_path.name}")
+        except Exception as e:
+            print(f"[humanize] skipped: {e}")
+
+    # 6b) MIDI → WAV via timidity
     if midi_path.exists() and _has("timidity"):
         print("[timidity] rendering audio ...")
         subprocess.run(

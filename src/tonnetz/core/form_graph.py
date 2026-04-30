@@ -283,6 +283,200 @@ class FormGraph:
             prev = block
         return plan
 
+    # ------------------------------------------------------------------
+    # Large-form support
+    # ------------------------------------------------------------------
+    @staticmethod
+    def development_section(
+        motif_chords: tuple[Chord, ...],
+        key: PitchClass,
+        mode: str = "minor",
+        bars: int = 32,
+    ) -> FormBlock:
+        """A development passage that puts the exposition's material through
+        fragmentation, stretto, modulation, and a false recapitulation.
+
+        The block's ``chords`` field is a chord plan that walks through 3-4
+        related keys via Tonnetz operations; the actual fragmentation/stretto
+        decisions are taken downstream by the composer that materialises
+        the block. The character tag carries the development directives.
+        """
+        seed = motif_chords[0] if motif_chords else _diatonic_triad(key, mode, 1)
+        # Walk through 4 related keys: i, iv (or IV), VI (or vi), V.
+        if mode == "minor":
+            key_path = [key, key.transpose(5), key.transpose(8), key.transpose(7)]
+        else:
+            key_path = [key, key.transpose(5), key.transpose(9), key.transpose(7)]
+        chord_plan: list[Chord] = []
+        for k_idx, k in enumerate(key_path):
+            chord_plan.append(_diatonic_triad(k, mode, 1))
+            chord_plan.append(_diatonic_triad(k, mode, 4))
+            chord_plan.append(_diatonic_triad(k, mode, 5))
+        # Add a false-recap leading chord (the 'wrong key' tonic).
+        chord_plan.append(_diatonic_triad(key.transpose(5), mode, 1))
+        chord_plan.append(_diatonic_triad(key, mode, 5))  # back to home V
+
+        return FormBlock(
+            name="development",
+            bars=bars,
+            key=key,
+            mode=mode,
+            chords=tuple(chord_plan),
+            character="developmental,fragmentation,stretto,modulation,false_recap",
+            dynamic_range=("p", "ff"),
+        )
+
+    @staticmethod
+    def transition_passage(
+        from_key: PitchClass,
+        from_mode: str,
+        to_key: PitchClass,
+        to_mode: str,
+        bars: int = 4,
+    ) -> FormBlock:
+        """A short connective passage — scale runs / sequences linking sections.
+
+        Holds the V of the destination key for most of the bars so the
+        next section enters with maximum tonic gravity, with a step-down
+        approach in the bass.
+        """
+        v_dest = to_key.transpose(7)
+        return FormBlock(
+            name="transition",
+            bars=max(2, bars),
+            key=to_key,
+            mode=to_mode,
+            chords=(
+                _diatonic_triad(from_key, from_mode, 1),
+                _diatonic_triad(from_key, from_mode, 4),
+                _diatonic_triad(v_dest, "major", 1),  # secondary dominant of dest
+                _diatonic_triad(v_dest, "major", 1),
+            ),
+            character="transition,scale_run,sequence",
+            dynamic_range=("mp", "f"),
+        )
+
+    @staticmethod
+    def large_sonata(
+        key: PitchClass,
+        mode: str = "minor",
+        total_bars: int = 240,
+    ) -> FormPlan:
+        """Sonata form scaled to ~200-bar movement length.
+
+        Layout (typical proportions):
+          intro (~6%) → exposition_P → transition → exposition_S
+              → development (~30%, the dramatic core)
+              → transition → recapitulation_P → recapitulation_S
+              → coda (~8%)
+        """
+        plan = FormPlan(name="large_sonata")
+
+        intro_bars   = max(4, int(total_bars * 0.05))
+        coda_bars    = max(4, int(total_bars * 0.08))
+        body_bars    = total_bars - intro_bars - coda_bars
+        # Within the body: exposition ~38%, development ~32%, recap ~30%.
+        expo_bars    = int(body_bars * 0.38)
+        dev_bars     = int(body_bars * 0.32)
+        recap_bars   = body_bars - expo_bars - dev_bars
+
+        trans_a_bars = max(4, expo_bars // 6)
+        p_bars       = (expo_bars - trans_a_bars) // 2
+        s_bars       = expo_bars - trans_a_bars - p_bars
+        trans_b_bars = max(4, recap_bars // 6)
+        rp_bars      = (recap_bars - trans_b_bars) // 2
+        rs_bars      = recap_bars - trans_b_bars - rp_bars
+
+        dom = key.transpose(7) if mode == "major" else key.transpose(3)
+
+        intro = FormBlock(
+            name="intro",
+            bars=intro_bars,
+            key=key, mode=mode,
+            chords=(
+                _diatonic_triad(key, mode, 1),
+                _diatonic_triad(key, mode, 5),
+                _diatonic_triad(key, mode, 1),
+            ),
+            character="introduction",
+            dynamic_range=("pp", "mp"),
+        )
+        expo_p = FormBlock(
+            name="exposition_P",
+            bars=p_bars,
+            key=key, mode=mode,
+            chords=(
+                _diatonic_triad(key, mode, 1),
+                _diatonic_triad(key, mode, 6),
+                _diatonic_triad(key, mode, 4),
+                _diatonic_triad(key, mode, 5),
+            ),
+            character="lyrical,thematic_P",
+            dynamic_range=("mp", "f"),
+        )
+        trans_a = FormGraph.transition_passage(
+            key, mode, dom, "major" if mode == "minor" else mode, bars=trans_a_bars,
+        )
+        expo_s = FormBlock(
+            name="exposition_S",
+            bars=s_bars,
+            key=dom, mode="major" if mode == "minor" else mode,
+            chords=(
+                _diatonic_triad(dom, "major" if mode == "minor" else mode, 1),
+                _diatonic_triad(dom, "major" if mode == "minor" else mode, 5),
+                _diatonic_triad(dom, "major" if mode == "minor" else mode, 4),
+                _diatonic_triad(dom, "major" if mode == "minor" else mode, 1),
+            ),
+            character="lyrical,thematic_S,contrasting",
+            dynamic_range=("p", "mf"),
+        )
+        development = FormGraph.development_section(
+            motif_chords=expo_p.chords, key=key, mode=mode, bars=dev_bars,
+        )
+        trans_b = FormGraph.transition_passage(
+            key.transpose(5), mode, key, mode, bars=trans_b_bars,
+        )
+        recap_p = FormBlock(
+            name="recapitulation_P",
+            bars=rp_bars,
+            key=key, mode=mode,
+            chords=expo_p.chords,
+            character="resolved,thematic_P_return",
+            dynamic_range=("mp", "f"),
+        )
+        recap_s = FormBlock(
+            name="recapitulation_S",
+            bars=rs_bars,
+            key=key, mode=mode,
+            chords=(
+                _diatonic_triad(key, mode, 1),
+                _diatonic_triad(key, mode, 5),
+                _diatonic_triad(key, mode, 4),
+                _diatonic_triad(key, mode, 1),
+            ),
+            character="resolved,thematic_S_in_home",
+            dynamic_range=("mp", "ff"),
+        )
+        coda = FormBlock(
+            name="coda",
+            bars=coda_bars,
+            key=key, mode=mode,
+            chords=(
+                _diatonic_triad(key, mode, 4),
+                _diatonic_triad(key, mode, 5),
+                _diatonic_triad(key, mode, 1),
+            ),
+            character="coda,dissolving",
+            dynamic_range=("ff", "pp"),
+        )
+
+        prev: FormBlock | None = None
+        for blk in (intro, expo_p, trans_a, expo_s, development,
+                    trans_b, recap_p, recap_s, coda):
+            plan.add(blk, after=prev)
+            prev = blk
+        return plan
+
     @staticmethod
     def scherzo_aba(key: PitchClass, mode: str = "minor", total_bars: int = 64) -> FormPlan:
         """Scherzo / Trio / Scherzo da capo."""
