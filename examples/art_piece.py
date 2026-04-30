@@ -26,6 +26,8 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from tonnetz.composers.art_composer import ArtComposer
+from tonnetz.composers.editor import LLMEditor
+from tonnetz.core.score_text import score_to_text
 from tonnetz.engine import CompositionEngine, midi_humanize
 
 
@@ -56,6 +58,17 @@ def main(basename: str = "art-piece") -> None:
     # 2) Range invariants required by the brief: cello ≥ C2, violin ≤ C7.
     _verify_ranges(score)
 
+    # 2b) LLM edit loop — three iterations of "demanding teacher" review.
+    editor = LLMEditor(iterations=3, verbose=True)
+    print(f"\n[editor] backend={editor.backend} | starting 3-iteration review")
+    score, edit_logs = editor.edit(score)
+    total_applied = sum(len(log.applied) for log in edit_logs)
+    print(f"\n[editor] applied {total_applied} moves across "
+          f"{len(edit_logs)} iterations")
+
+    # Re-verify after edits — moves should have stayed within range.
+    _verify_ranges(score)
+
     # 3) Wire into engine for export & rendering.
     engine = CompositionEngine(
         title=score.title,
@@ -68,9 +81,15 @@ def main(basename: str = "art-piece") -> None:
 
     out_dir = Path.cwd()
     ly_path = out_dir / f"{basename}.ly"
+    txt_path = out_dir / f"{basename}.txt"
 
     engine.export_lilypond(str(ly_path))
     print(f"\n[lilypond] wrote {ly_path}")
+
+    # Also dump the compact text representation so the post-edit piece
+    # can be inspected by a human or another LLM.
+    txt_path.write_text(score_to_text(score))
+    print(f"[score-text] wrote {txt_path} ({txt_path.stat().st_size:,} bytes)")
 
     # 4) The engine emits midiInstrument blocks already; sanity check.
     text = ly_path.read_text()
@@ -148,7 +167,7 @@ def main(basename: str = "art-piece") -> None:
         )
 
     print("\nArtefacts:")
-    for p in (ly_path, midi_path, wav_path, m4a_path):
+    for p in (ly_path, txt_path, midi_path, wav_path, m4a_path):
         marker = "✓" if p.exists() else "·"
         size = f" ({p.stat().st_size:,} bytes)" if p.exists() else ""
         print(f"  {marker} {p}{size}")
