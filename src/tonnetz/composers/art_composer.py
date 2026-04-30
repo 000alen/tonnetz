@@ -1,25 +1,48 @@
 """ArtComposer — short, intimate piece generator (ABA' form).
 
 A 30-60 bar string-quartet miniature in the spirit of Albéniz's
-"Dedicatoria" or a Schumann Albumblatt. Music quality, not just correctness.
+"Dedicatoria" or a Schumann Albumblatt. The composer targets the
+inverted-U pleasure curve described in the 2026-04-30 research brief:
+moderate surprise inside a recognisable framework.
 
-Each instrument has its own line:
+Key design choices
+------------------
 
-  * Cello — independent bass line (stepwise root motion, walking bass in B,
-    leaps to dominant at cadence approaches, half + quarter on phrase-starts).
-  * Viola, Violin II, Violin I — sustained inner voices using the optimizer's
-    voicings, smoothed to nearest-note voice leading (max 4th between bars).
-    A' uses a broken-chord cascade instead of straight sustain.
-  * Solo Violin — phrase-shaped melody with rhythmic variety drawn from a
-    template palette (lyrical, flowing, held, breath, syncopated, drop).
-    Antecedent + consequent across each 4-bar phrase, climax at φ⁻¹,
-    suspensions at PAC, breathing rests at phrase ends.
+1. **Information-content selection** — melody candidates are scored with
+   ``core.information.select_best`` so each note sits in a 1.0–4.0-bit
+   surprise band against its context (last few notes + chord + scale).
 
-Per-bar dynamic arc with hairpins, sfz at the climax, A' coda dissolves to pp.
+2. **Asymmetric phrases** — A=4+8, B=6+10, A'=8+4 (body+coda). No
+   square 4+4 phrases.
+
+3. **Harmonic rhythm acceleration** — every phrase's penultimate bar
+   carries 2 chords (predominant + dominant prep) and the cadence bar
+   places V on beats 1-2 and I on beat 3 (PAC), or I on 1-2 + V on 3
+   (HC). The forward momentum of music going somewhere.
+
+4. **Bass as countermelody** — generated AFTER the melody so it can
+   move contrary to it; uses chord 5ths on beat 2/3, steps under
+   sustained sopranos, and approaches cadences from a step below.
+
+5. **Peak management** — each section has exactly one climax pitch
+   placed at the golden-ratio bar, approached stepwise, followed by
+   descent, marked sfz/ff.
+
+6. **Texture breathing** — ``_active_voices(plan, bar)`` picks which
+   inner voices play vs rest each bar, so the texture grows and thins
+   as a function of section position.
+
+7. **A' ≠ A** — solo line one octave higher, broken figuration, dynamic
+   profile inverted (mf→pp instead of pp→mp), 4-bar coda dissolving to
+   a single held note.
+
+8. **Non-chord tones** — passing tones inserted between melodic 3rds,
+   4-3 suspensions at every cadence, an appoggiatura at the peak,
+   upper neighbours on lyrical beat-2s.
 """
 
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Sequence, Tuple
 
 from ..core.pitch import Pitch, PitchClass, Chord, Voicing
@@ -32,6 +55,7 @@ from ..core import counterpoint as cpt
 from ..core import nonchord as nct
 from ..core import cadences as cad
 from ..core import modulation as mod
+from ..core import information as info
 
 
 # ---------------------------------------------------------------- ranges
@@ -68,8 +92,6 @@ INNER_VOICE_RANGES = {
 
 
 # ---------------------------------------------------------------- rhythm
-# In 3/4 time. Each template yields slot durations summing to 3.0.
-# `rests` lists slot indices (0-based) that render as rests, not pitches.
 RHYTHM_TEMPLATES: Dict[str, Dict] = {
     "flowing":      {"durs": (1.0, 0.5, 0.5, 1.0), "rests": ()},
     "lyrical":      {"durs": (1.5, 0.5, 1.0),       "rests": ()},
@@ -79,11 +101,25 @@ RHYTHM_TEMPLATES: Dict[str, Dict] = {
     "breath":       {"durs": (1.0, 1.0, 1.0),       "rests": (2,)},
     "after_breath": {"durs": (1.0, 2.0),            "rests": (0,)},
     "syncopated":   {"durs": (0.5, 1.5, 1.0),       "rests": ()},
-    "appoggiatura": {"durs": (0.5, 2.5),            "rests": ()},  # leans on 2nd
+    "appoggiatura": {"durs": (0.5, 2.5),            "rests": ()},
     "long_short":   {"durs": (2.0, 1.0),            "rests": ()},
     "short_long":   {"durs": (1.0, 2.0),            "rests": ()},
-    "fade":         {"durs": (1.0, 2.0),            "rests": (1,)},  # q + h-rest
+    "fade":         {"durs": (1.0, 2.0),            "rests": (1,)},
+    "neighbor":     {"durs": (1.0, 0.5, 0.5, 1.0), "rests": ()},
+    "passing":      {"durs": (0.5, 0.5, 1.0, 1.0),  "rests": ()},
 }
+
+
+@dataclass
+class Phrase:
+    """One musical phrase inside a section."""
+    start: int       # first bar (0-indexed within section)
+    end: int         # last bar (inclusive)
+    role: str        # "antecedent" | "consequent" | "body" | "coda"
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start + 1
 
 
 @dataclass
@@ -94,8 +130,9 @@ class ArtSectionPlan:
     key: Key
     chords: Tuple[Chord, ...]
     character: str
-    figuration: str        # "sustained" | "broken" | "walking"
+    figuration: str
     cadence: cad.CadenceType
+    phrases: List[Phrase] = field(default_factory=list)
 
 
 @dataclass
@@ -168,7 +205,7 @@ class ArtComposer:
         else:
             b_key = mod.Key(self.key_pc.transpose(7), self.mode)
 
-        return [
+        plans = [
             ArtSectionPlan(
                 name="A",
                 bars=a_bars,
@@ -199,6 +236,37 @@ class ArtComposer:
                 cadence=cad.CadenceType.PERFECT_AUTHENTIC,
             ),
         ]
+        for p in plans:
+            p.phrases = self._phrases_for(p)
+        return plans
+
+    def _phrases_for(self, plan: ArtSectionPlan) -> List[Phrase]:
+        """Asymmetric phrase split per section.
+
+        A  = antecedent + consequent, biased so the consequent is longer
+             (creates longing). 12 → 4+8.
+        B  = same idea, scaled. 16 → 6+10.
+        A' = body + 4-bar coda. 12 → 8+4.
+        """
+        n = plan.bars
+        if plan.name == "A_prime":
+            coda = max(3, min(4, n // 3))
+            body = n - coda
+            return [
+                Phrase(start=0, end=body - 1, role="body"),
+                Phrase(start=body, end=n - 1, role="coda"),
+            ]
+
+        # antecedent ≈ 1/3, consequent ≈ 2/3 (smaller question, longer answer).
+        if n <= 4:
+            return [Phrase(start=0, end=n - 1, role="body")]
+        ante = max(3, n // 3)
+        if (n - ante) < ante + 1:
+            ante = max(3, n - ante - 1)
+        return [
+            Phrase(start=0, end=ante - 1, role="antecedent"),
+            Phrase(start=ante, end=n - 1, role="consequent"),
+        ]
 
     def _build_progression(self, k: mod.Key) -> Tuple[Chord, ...]:
         """4-chord plan: I - vi - IV - V (or i - VI - iv - V in minor)."""
@@ -220,16 +288,22 @@ class ArtComposer:
         voicings = self._repair_counterpoint(voicings)
         voicings = self._apply_cadential_suspensions(voicings, events)
 
-        # Dynamic plan: list of (marking, hairpin_or_None) per bar.
-        dyn_plan = self._dynamic_plan(plan)
-
         scale_asc, scale_desc = self._scales_for(plan.key)
 
-        bass_per_bar = self._compose_bass_line(plan, events, beats_per_bar)
-        inner_per_bar = self._compose_inner_voices(plan, events, voicings, beats_per_bar)
+        # Compose melody first so the bass can move contrary to it.
         melody_per_bar = self._compose_melody(
             plan, events, scale_asc, scale_desc, beats_per_bar,
         )
+        melody_per_bar = self._enforce_peak(plan, melody_per_bar, beats_per_bar)
+
+        bass_per_bar = self._compose_bass_line(
+            plan, events, beats_per_bar, melody_per_bar,
+        )
+        inner_per_bar = self._compose_inner_voices(
+            plan, events, voicings, beats_per_bar,
+        )
+
+        dyn_plan = self._dynamic_plan(plan)
 
         for bar_idx, bar in enumerate(section.bars):
             self._write_bar(
@@ -254,70 +328,107 @@ class ArtComposer:
             return []
 
         cad_mode = "major" if plan.key.mode in ("major", "ionian") else "minor"
-        cad_chords = cad.generate(plan.cadence, plan.key.root, cad_mode)
-        cad_label = self._cadence_label(plan.cadence)
         body = list(plan.chords)
-        ci = 0
+        events: list[HarmonicEvent] = []
+        global_ci = 0
 
-        def nxt() -> Chord:
-            nonlocal ci
-            c = body[ci % len(body)]
-            ci += 1
+        def nxt_body() -> Chord:
+            nonlocal global_ci
+            c = body[global_ci % len(body)]
+            global_ci += 1
             return c
 
-        events: list[HarmonicEvent] = []
-        opening = min(2, n // 4 or 1)
-        cad_bars = min(2, n // 4 or 1)
-        bar = 0
+        for ph_i, phrase in enumerate(plan.phrases):
+            is_final_phrase = ph_i == len(plan.phrases) - 1
+            phrase_cad_type = (plan.cadence if is_final_phrase
+                               else cad.CadenceType.HALF)
+            phrase_cad_label = self._cadence_label(phrase_cad_type)
 
-        while bar < opening:
-            ch = nxt()
-            if bar + 1 < opening:
-                events.append(HarmonicEvent(bar, 0.0, beats_per_bar * 2, ch))
-                bar += 2
-            else:
-                events.append(HarmonicEvent(bar, 0.0, beats_per_bar, ch))
-                bar += 1
-
-        # Mid-phrase half-cadence at bar n//2 - 1 (gives audible 4-bar arc).
-        mid_cad = max(1, n // 2 - 1) if n >= 8 else None
-
-        middle_end = n - cad_bars
-        while bar < middle_end:
-            if mid_cad is not None and bar == mid_cad:
-                # Half cadence on mid: previous chord + V
+            # Coda: no acceleration, sustained tonic across all bars.
+            if phrase.role == "coda":
                 tonic = self._tonic_chord(plan.key.root, plan.key.mode)
-                dom = Chord.major(plan.key.root.transpose(7))
-                half = beats_per_bar / 2
-                events.append(HarmonicEvent(bar, 0.0, half, tonic))
-                events.append(HarmonicEvent(bar, half, half, dom, cadential="HC"))
-                bar += 1
+                for b in range(phrase.start, phrase.end + 1):
+                    events.append(HarmonicEvent(b, 0.0, beats_per_bar, tonic,
+                                                cadential="CODA"))
+                continue
+
+            length = phrase.length
+            cadence_bar = phrase.end
+            approach_bar = phrase.end - 1 if length >= 3 else None
+
+            # Body of phrase (1 chord/bar) up to the approach bar.
+            body_end = approach_bar if approach_bar is not None else cadence_bar
+            for b in range(phrase.start, body_end):
+                events.append(HarmonicEvent(b, 0.0, beats_per_bar, nxt_body()))
+
+            # Acceleration bar: 2 chords (PD + D-prep).
+            cad_chords = cad.generate(phrase_cad_type, plan.key.root, cad_mode)
+            if approach_bar is not None:
+                pd_chord, d_chord = self._predominant_dominant(plan, phrase_cad_type)
+                # PD takes 2 beats, D takes 1 beat.
+                pd_dur = max(1.0, beats_per_bar - 1.0)
+                d_dur = beats_per_bar - pd_dur
+                events.append(HarmonicEvent(approach_bar, 0.0, pd_dur, pd_chord))
+                events.append(HarmonicEvent(approach_bar, pd_dur, d_dur, d_chord))
+
+            # Cadence bar: depends on cadence type.
+            tonic = self._tonic_chord(plan.key.root, plan.key.mode)
+            if phrase_cad_type in (cad.CadenceType.PERFECT_AUTHENTIC,
+                                   cad.CadenceType.IMPERFECT_AUTHENTIC):
+                # V on beat 1-2, I on beat 3.
+                v_dur = max(1.0, beats_per_bar - 1.0)
+                events.append(HarmonicEvent(cadence_bar, 0.0, v_dur, cad_chords[0],
+                                            cadential=phrase_cad_label))
+                events.append(HarmonicEvent(cadence_bar, v_dur,
+                                            beats_per_bar - v_dur, cad_chords[1],
+                                            cadential=phrase_cad_label))
+            elif phrase_cad_type == cad.CadenceType.HALF:
+                # I on beat 1-2, V on beat 3 — pause on the dominant.
+                first_dur = max(1.0, beats_per_bar - 1.0)
+                v_chord = cad_chords[1] if len(cad_chords) >= 2 else cad_chords[0]
+                events.append(HarmonicEvent(cadence_bar, 0.0, first_dur, tonic))
+                events.append(HarmonicEvent(cadence_bar, first_dur,
+                                            beats_per_bar - first_dur, v_chord,
+                                            cadential=phrase_cad_label))
+            elif phrase_cad_type == cad.CadenceType.PHRYGIAN:
+                # iv6 on 1-2, V on 3.
+                first_dur = max(1.0, beats_per_bar - 1.0)
+                events.append(HarmonicEvent(cadence_bar, 0.0, first_dur, cad_chords[0]))
+                events.append(HarmonicEvent(cadence_bar, first_dur,
+                                            beats_per_bar - first_dur, cad_chords[1],
+                                            cadential=phrase_cad_label))
             else:
-                events.append(HarmonicEvent(bar, 0.0, beats_per_bar, nxt()))
-                bar += 1
+                # Plagal / Deceptive — chord1 on 1-2, chord2 on 3.
+                first_dur = max(1.0, beats_per_bar - 1.0)
+                events.append(HarmonicEvent(cadence_bar, 0.0, first_dur, cad_chords[0]))
+                events.append(HarmonicEvent(cadence_bar, first_dur,
+                                            beats_per_bar - first_dur, cad_chords[1],
+                                            cadential=phrase_cad_label))
 
-        # Section cadence: pen-ult bar splits PD + D, last bar resolves.
-        if cad_bars >= 2 and len(cad_chords) >= 2 and bar + 1 < n:
-            half = beats_per_bar / 2
-            penult = bar
-            last = bar + 1
-            events.append(HarmonicEvent(penult, 0.0, half, cad_chords[0]))
-            events.append(HarmonicEvent(penult, half, half, cad_chords[1], cadential=cad_label))
-            tonic = self._tonic_chord(plan.key.root, plan.key.mode)
-            events.append(HarmonicEvent(last, 0.0, beats_per_bar, tonic, cadential=cad_label))
-            bar += 2
-        else:
-            tonic = self._tonic_chord(plan.key.root, plan.key.mode)
-            events.append(HarmonicEvent(bar, 0.0, beats_per_bar, tonic, cadential=cad_label))
-            bar += 1
-
-        events = [e for e in events if e.bar < n]
-        covered = {e.bar for e in events}
+        # Fill any uncovered bar (defensive).
+        covered = {ev.bar for ev in events}
         for missing in range(n):
             if missing not in covered:
                 events.append(HarmonicEvent(missing, 0.0, beats_per_bar, body[0]))
         events.sort(key=lambda e: (e.bar, e.beat))
         return events
+
+    def _predominant_dominant(
+        self,
+        plan: ArtSectionPlan,
+        cad_type: cad.CadenceType,
+    ) -> Tuple[Chord, Chord]:
+        """Return (predominant, dominant-prep) chords for the approach bar."""
+        root = plan.key.root
+        mode = plan.key.mode
+        # PD: ii in major, iv in minor.
+        if mode in ("major", "ionian"):
+            pd = Chord.minor(root.transpose(2))
+        else:
+            pd = Chord.minor(root.transpose(5))
+        # D-prep: V (it bleeds across the barline into the cadence-bar V).
+        d_prep = Chord.major(root.transpose(7))
+        return pd, d_prep
 
     @staticmethod
     def _tonic_chord(root: PitchClass, mode: str) -> Chord:
@@ -381,16 +492,19 @@ class ArtComposer:
         voicings: List[Voicing],
         events: List[HarmonicEvent],
     ) -> List[Voicing]:
+        """4-3 / 7-6 suspensions in the soprano voice at every cadence."""
         if len(voicings) != len(events):
             return voicings
         out = list(voicings)
         for i in range(1, len(events)):
-            if events[i].cadential not in ("PAC", "IAC", "HC"):
+            if not events[i].cadential or events[i].cadential == "CODA":
                 continue
             prev, cur = out[i - 1], out[i]
             held = prev.pitches[-1]
+            # Don't bother if held pitch is already a chord tone of the new chord.
             if held.pitch_class in cur.chord().pitch_classes:
                 continue
+            # Only allow if held is above the next-voice-down (no crossing).
             if held.midi_number() <= cur.pitches[-2].midi_number():
                 continue
             new_pitches = list(cur.pitches)
@@ -410,8 +524,9 @@ class ArtComposer:
         plan: ArtSectionPlan,
         events: List[HarmonicEvent],
         beats_per_bar: float,
+        melody_per_bar: List[List[Note]],
     ) -> List[List[Note]]:
-        """Per-bar bass: roots, walking, leaps, cadence approach."""
+        """Per-bar bass — moves contrary to the melody contour above."""
         by_bar: Dict[int, List[HarmonicEvent]] = {}
         for ev in events:
             by_bar.setdefault(ev.bar, []).append(ev)
@@ -421,9 +536,11 @@ class ArtComposer:
         n = plan.bars
         out: List[List[Note]] = []
         prev_pitch: Pitch | None = None
-        is_b_walking = (plan.figuration == "walking")
-        scale = plan.key.root
-        sc = Scale.from_mode(plan.key.root, plan.key.mode if plan.key.mode != "minor" else "natural_minor")
+        sc_mode = plan.key.mode if plan.key.mode != "minor" else "natural_minor"
+        sc = Scale.from_mode(plan.key.root, sc_mode)
+
+        # Melody contour at each bar: +1 ascending, -1 descending, 0 holding.
+        contour = self._melody_contour(melody_per_bar)
 
         for bar_idx in range(n):
             bar_evs = by_bar.get(bar_idx, [])
@@ -432,26 +549,17 @@ class ArtComposer:
                 continue
 
             is_final = bar_idx == n - 1
-            is_penult = bar_idx == n - 2
-            is_phrase_start = bar_idx % 4 == 0 and bar_idx > 0
-            is_phrase_end = bar_idx % 4 == 3
-            in_b_walking_zone = is_b_walking and 2 <= bar_idx < n - 2
+            in_coda = self._in_coda(plan, bar_idx)
+            mel_dir = contour[bar_idx]
 
-            notes_for_bar: List[Note] = []
-
-            # ----- multi-event (cadence split) bar: half + half ---------
+            # Multi-event bar (acceleration / cadence): one bass note per event.
             if len(bar_evs) >= 2:
-                for i, ev in enumerate(bar_evs):
-                    pitch = self._pick_bass_pitch(ev.chord.root(), prev_pitch)
-                    # On final D of a cadence, leap up if needed for a strong arrival
-                    if i > 0 and bar_idx == n - 2 and prev_pitch is not None:
-                        # Approach dominant from above by step or by 5th leap
-                        target = self._pick_bass_pitch(ev.chord.root(), prev_pitch)
-                        # If smooth target is too close to prev, use a 4th/5th leap.
-                        if abs(target.midi_number() - prev_pitch.midi_number()) <= 2:
-                            pitch = self._maybe_leap(target, prev_pitch)
-                        else:
-                            pitch = target
+                notes_for_bar: List[Note] = []
+                for ev in bar_evs:
+                    pitch = self._pick_bass_pitch(
+                        ev.chord.root(), prev_pitch,
+                        prefer_direction=-mel_dir,
+                    )
                     notes_for_bar.append(Note(pitch, ev.duration))
                     prev_pitch = pitch
                 out.append(notes_for_bar)
@@ -460,80 +568,115 @@ class ArtComposer:
             ev = bar_evs[0]
             root_pc = ev.chord.root()
 
-            # ----- final bar: held tonic root -------------------------
+            # Final bar — drop low for finality.
             if is_final:
                 pitch = self._pick_bass_pitch(root_pc, prev_pitch)
-                # Land in low register for finality.
                 while pitch.midi_number() > 50 and pitch.midi_number() - 12 >= CELLO_MIN_MIDI:
                     pitch = pitch + (-12)
-                notes_for_bar.append(Note(pitch, beats_per_bar))
+                out.append([Note(pitch, beats_per_bar)])
+                prev_pitch = pitch
+                continue
 
-            # ----- B-section walking bass: q q q ----------------------
-            elif in_b_walking_zone:
-                root_pitch = self._pick_bass_pitch(root_pc, prev_pitch)
-                next_evs = by_bar.get(bar_idx + 1, [])
-                next_root_pc = next_evs[0].chord.root() if next_evs else root_pc
-                next_pitch = self._pick_bass_pitch(next_root_pc, root_pitch)
-                # Walk: root -> chord 5th -> step toward next root
-                fifth_pitch = self._adjust_octave(
-                    Pitch(root_pc.transpose(7), root_pitch.octave), root_pitch
-                )
-                fifth_pitch = self._clip_cello(fifth_pitch)
-                step_pitch = self._step_toward(fifth_pitch, next_pitch, sc)
-                step_pitch = self._clip_cello(step_pitch)
-                notes_for_bar.append(Note(root_pitch, 1.0))
-                notes_for_bar.append(Note(fifth_pitch, 1.0))
-                notes_for_bar.append(Note(step_pitch, 1.0))
-
-            # ----- phrase start: leap to root, then settle on 5th -----
-            elif is_phrase_start:
-                root_pitch = self._pick_bass_pitch(root_pc, prev_pitch)
-                # Force a 4th/5th leap from prev_pitch when possible.
-                if prev_pitch is not None and abs(root_pitch.midi_number() - prev_pitch.midi_number()) <= 2:
-                    root_pitch = self._maybe_leap(root_pitch, prev_pitch)
-                fifth_pitch = self._adjust_octave(
-                    Pitch(root_pc.transpose(7), root_pitch.octave), root_pitch
-                )
-                fifth_pitch = self._clip_cello(fifth_pitch)
-                notes_for_bar.append(Note(root_pitch, 2.0))
-                notes_for_bar.append(Note(fifth_pitch, 1.0))
-
-            # ----- phrase end: half + step approach to next bar -------
-            elif is_phrase_end:
-                root_pitch = self._pick_bass_pitch(root_pc, prev_pitch)
-                next_evs = by_bar.get(bar_idx + 1, [])
-                if next_evs:
-                    next_root_pc = next_evs[0].chord.root()
-                    next_pitch = self._pick_bass_pitch(next_root_pc, root_pitch)
-                    approach = self._step_toward(root_pitch, next_pitch, sc)
-                    approach = self._clip_cello(approach)
-                else:
-                    approach = root_pitch
-                notes_for_bar.append(Note(root_pitch, 2.0))
-                notes_for_bar.append(Note(approach, 1.0))
-
-            # ----- default: dotted half on root -----------------------
-            else:
+            # Coda — sustained low tonic, no figuration.
+            if in_coda:
                 pitch = self._pick_bass_pitch(root_pc, prev_pitch)
-                notes_for_bar.append(Note(pitch, beats_per_bar))
+                while pitch.midi_number() > 50 and pitch.midi_number() - 12 >= CELLO_MIN_MIDI:
+                    pitch = pitch + (-12)
+                out.append([Note(pitch, beats_per_bar)])
+                prev_pitch = pitch
+                continue
 
-            for nb in reversed(notes_for_bar):
-                if nb.pitch is not None:
-                    prev_pitch = nb.pitch
-                    break
-            out.append(notes_for_bar)
+            root_pitch = self._pick_bass_pitch(
+                root_pc, prev_pitch, prefer_direction=-mel_dir,
+            )
 
+            # If approaching a cadence within 2 bars, step in from a step below
+            # toward the next chord root.
+            next_evs = by_bar.get(bar_idx + 1, [])
+            next_root_pc = next_evs[0].chord.root() if next_evs else root_pc
+            next_root_pitch = self._pick_bass_pitch(next_root_pc, root_pitch)
+
+            # Walking-bass figuration in B section middle bars.
+            if plan.figuration == "walking" and 2 <= bar_idx < n - 2:
+                fifth_pitch = self._adjust_octave(
+                    Pitch(root_pc.transpose(7), root_pitch.octave), root_pitch,
+                )
+                fifth_pitch = self._clip_cello(fifth_pitch)
+                step_pitch = self._step_toward(fifth_pitch, next_root_pitch, sc)
+                step_pitch = self._clip_cello(step_pitch)
+                out.append([
+                    Note(root_pitch, 1.0),
+                    Note(fifth_pitch, 1.0),
+                    Note(step_pitch, 1.0),
+                ])
+                prev_pitch = step_pitch
+                continue
+
+            # Default countermelody figure: root (half) + chord 5th (quarter).
+            # When the melody holds (mel_dir == 0), step from root toward next.
+            if mel_dir == 0:
+                approach = self._step_toward(root_pitch, next_root_pitch, sc)
+                approach = self._clip_cello(approach)
+                out.append([Note(root_pitch, 2.0), Note(approach, 1.0)])
+                prev_pitch = approach
+                continue
+
+            # Mixed half + quarter figure (root, then 5th of chord).
+            fifth_pitch = self._adjust_octave(
+                Pitch(root_pc.transpose(7), root_pitch.octave), root_pitch,
+            )
+            fifth_pitch = self._clip_cello(fifth_pitch)
+            out.append([Note(root_pitch, 2.0), Note(fifth_pitch, 1.0)])
+            prev_pitch = fifth_pitch
+
+        # Counterpoint pass: repair any parallel 5ths/8ves with the soprano.
+        out = self._repair_bass_against_melody(out, melody_per_bar)
         return out
 
-    def _pick_bass_pitch(self, root_pc: PitchClass, prev: Pitch | None) -> Pitch:
-        """Choose a cello-register pitch for ``root_pc``, smoothed from ``prev``."""
+    def _melody_contour(self, melody_per_bar: List[List[Note]]) -> List[int]:
+        """Per-bar contour: +1 ascending, -1 descending, 0 holding/silent."""
+        contour = [0] * len(melody_per_bar)
+        last_pitch_seen: Pitch | None = None
+        for i, bar in enumerate(melody_per_bar):
+            pitches = [n.pitch for n in bar if n.pitch is not None]
+            if not pitches:
+                contour[i] = 0
+                continue
+            first, last = pitches[0], pitches[-1]
+            if last_pitch_seen is not None:
+                first_cmp = first.midi_number() - last_pitch_seen.midi_number()
+            else:
+                first_cmp = 0
+            local = last.midi_number() - first.midi_number()
+            net = local + first_cmp
+            contour[i] = (net > 0) - (net < 0)
+            last_pitch_seen = last
+        return contour
+
+    def _in_coda(self, plan: ArtSectionPlan, bar_idx: int) -> bool:
+        for ph in plan.phrases:
+            if ph.role == "coda" and ph.start <= bar_idx <= ph.end:
+                return True
+        return False
+
+    def _pick_bass_pitch(
+        self,
+        root_pc: PitchClass,
+        prev: Pitch | None,
+        prefer_direction: int = 0,
+    ) -> Pitch:
+        """Choose a cello-register pitch for ``root_pc``.
+
+        ``prefer_direction`` is +1 (ascending) / -1 (descending) / 0 (none) and
+        nudges the choice toward an octave that moves with that direction
+        relative to ``prev``.
+        """
         candidates = []
         for octv in (1, 2, 3):
             p = Pitch(root_pc, octv)
             if CELLO_MIN_MIDI <= p.midi_number() <= CELLO_MAX_MIDI:
                 candidates.append(p)
         if not candidates:
-            # Force into range
             p = Pitch(root_pc, 2)
             while p.midi_number() < CELLO_MIN_MIDI:
                 p = p + 12
@@ -541,9 +684,55 @@ class ArtComposer:
                 p = p + (-12)
             candidates = [p]
         if prev is None:
-            target = 41  # F2 — middle of cello bass range
+            target = 41
             return min(candidates, key=lambda p: abs(p.midi_number() - target))
-        return min(candidates, key=lambda p: abs(p.midi_number() - prev.midi_number()))
+
+        def cost(c: Pitch) -> int:
+            diff = c.midi_number() - prev.midi_number()
+            base = abs(diff)
+            if prefer_direction != 0 and diff != 0:
+                same_dir = (diff > 0) == (prefer_direction > 0)
+                return base + (0 if same_dir else 6)
+            return base
+
+        return min(candidates, key=cost)
+
+    def _repair_bass_against_melody(
+        self,
+        bass_per_bar: List[List[Note]],
+        melody_per_bar: List[List[Note]],
+    ) -> List[List[Note]]:
+        """Octave-shift a bass note to avoid parallel 5ths/8ves with melody."""
+        out = list(bass_per_bar)
+        prev_bass: Pitch | None = None
+        prev_mel: Pitch | None = None
+        for i in range(len(out)):
+            bass_pitches = [n.pitch for n in out[i] if n.pitch is not None]
+            mel_pitches = [n.pitch for n in melody_per_bar[i] if n.pitch is not None]
+            if not bass_pitches or not mel_pitches:
+                continue
+            cur_bass = bass_pitches[0]
+            cur_mel = mel_pitches[0]
+            if prev_bass is not None and prev_mel is not None:
+                # Parallel 5th/octave check.
+                prev_int = (prev_mel.midi_number() - prev_bass.midi_number()) % 12
+                cur_int = (cur_mel.midi_number() - cur_bass.midi_number()) % 12
+                if (prev_int == cur_int and cur_int in (0, 7)
+                        and (cur_bass.midi_number() != prev_bass.midi_number())
+                        and (cur_mel.midi_number() != prev_mel.midi_number())
+                        and ((cur_bass.midi_number() - prev_bass.midi_number())
+                             * (cur_mel.midi_number() - prev_mel.midi_number()) > 0)):
+                    # Shift first bass note up an octave (or down) to break parallel.
+                    new_pitch = cur_bass + 12
+                    if not (CELLO_MIN_MIDI <= new_pitch.midi_number() <= CELLO_MAX_MIDI):
+                        new_pitch = cur_bass + (-12)
+                        if not (CELLO_MIN_MIDI <= new_pitch.midi_number() <= CELLO_MAX_MIDI):
+                            new_pitch = cur_bass
+                    out[i] = [Note(new_pitch, out[i][0].duration)] + out[i][1:]
+                    cur_bass = new_pitch
+            prev_bass = bass_pitches[-1]
+            prev_mel = mel_pitches[-1]
+        return out
 
     @staticmethod
     def _adjust_octave(pitch: Pitch, anchor: Pitch) -> Pitch:
@@ -554,7 +743,6 @@ class ArtComposer:
         return pitch
 
     def _step_toward(self, frm: Pitch, to: Pitch, scale: Scale) -> Pitch:
-        """Return the scale step from ``frm`` in the direction of ``to``."""
         if frm.midi_number() == to.midi_number():
             return frm
         direction = 1 if to.midi_number() > frm.midi_number() else -1
@@ -568,30 +756,11 @@ class ArtComposer:
         new_idx = (idx + direction) % len(offsets)
         new_pc = scale.tonic.transpose(offsets[new_idx])
         new_pitch = Pitch(new_pc, frm.octave)
-        # Keep close to frm.
         while new_pitch.midi_number() - frm.midi_number() > 6:
             new_pitch = new_pitch + (-12)
         while frm.midi_number() - new_pitch.midi_number() > 6:
             new_pitch = new_pitch + 12
         return new_pitch
-
-    @staticmethod
-    def _maybe_leap(target: Pitch, prev: Pitch) -> Pitch:
-        """If ``target`` is too close to ``prev``, transpose by ±12 for a leap."""
-        diff = target.midi_number() - prev.midi_number()
-        if abs(diff) >= 5:
-            return target
-        # Try octave below first (more common in bass), then above.
-        candidates = [target + (-12), target + 12]
-        candidates = [
-            c for c in candidates
-            if CELLO_MIN_MIDI <= c.midi_number() <= CELLO_MAX_MIDI
-            and abs(c.midi_number() - prev.midi_number()) >= 5
-            and abs(c.midi_number() - prev.midi_number()) <= 12
-        ]
-        if not candidates:
-            return target
-        return min(candidates, key=lambda c: abs(abs(c.midi_number() - prev.midi_number()) - 7))
 
     @staticmethod
     def _clip_cello(p: Pitch) -> Pitch:
@@ -612,7 +781,7 @@ class ArtComposer:
         voicings: List[Voicing],
         beats_per_bar: float,
     ) -> List[Dict[str, List[Note]]]:
-        """Return a list of {instr_name -> [Note,...]} per bar."""
+        """Return [{instr_name -> [Note,...]}] per bar with texture breathing."""
         by_bar: Dict[int, List[Tuple[HarmonicEvent, Voicing]]] = {}
         for ev, vc in zip(events, voicings):
             by_bar.setdefault(ev.bar, []).append((ev, vc))
@@ -621,12 +790,12 @@ class ArtComposer:
 
         n = plan.bars
         out: List[Dict[str, List[Note]]] = []
-        # Smoothed running pitch per inner voice.
         running: Dict[str, Pitch] = {}
 
         for bar_idx in range(n):
             bar_pairs = by_bar.get(bar_idx, [])
             bar_dict: Dict[str, List[Note]] = {}
+            active = self._active_voices(plan, bar_idx)
 
             if not bar_pairs:
                 for instr in ("Viola", "Violin II", "Violin I"):
@@ -635,9 +804,17 @@ class ArtComposer:
                 continue
 
             figuration = self._inner_figuration_for_bar(plan, bar_idx, n)
+            # Multi-event bars (acceleration / cadence) get sustained inner
+            # voices — broken-chord figures over fractional events produce
+            # ugly subdivisions like 8~32./16/64.
+            if len(bar_pairs) > 1 and figuration in ("broken", "fade"):
+                figuration = "sustained"
 
             for vidx, instr in QUARTET_VOICE_TO_INSTRUMENT.items():
-                if vidx == 0:  # cello has its own line
+                if vidx == 0:
+                    continue
+                if instr not in active:
+                    bar_dict[instr] = [Note(None, beats_per_bar)]
                     continue
                 bar_notes: List[Note] = []
                 for ev, vc in bar_pairs:
@@ -647,18 +824,61 @@ class ArtComposer:
                     pitch = vc.pitches[vidx]
                     prev = running.get(instr)
                     if prev is not None:
-                        # Voice leading: nearest octave of pitch.pc to prev.
                         pitch = self._nearest_pc(pitch.pitch_class, prev)
                     pitch = self._clip_inner(instr, pitch)
-
                     seg = self._inner_figure(figuration, vidx, pitch, ev.duration)
                     bar_notes.extend(seg)
                     running[instr] = pitch
-
                 bar_dict[instr] = bar_notes
             out.append(bar_dict)
 
         return out
+
+    def _active_voices(
+        self, plan: ArtSectionPlan, bar_idx: int,
+    ) -> set[str]:
+        """Which inner voices play this bar."""
+        n = plan.bars
+        all_voices = {"Viola", "Violin II", "Violin I"}
+
+        if plan.name == "A":
+            # Sparse opening, full middle, voices drop at the close.
+            if bar_idx == 0:
+                return set()                       # cello + solo only
+            if bar_idx == 1:
+                return {"Viola"}
+            if bar_idx == 2:
+                return {"Viola", "Violin II"}
+            if bar_idx >= n - 1:
+                return {"Viola"}
+            if bar_idx >= n - 3:
+                return {"Viola", "Violin II"}
+            return all_voices
+
+        if plan.name == "B":
+            # Climax-driven: thin around the edges, fullest at the climax.
+            climax = max(2, min(n - 2, int(round((1.0 / PHI) * (n - 1)))))
+            if bar_idx <= 1:
+                return {"Viola"}
+            if bar_idx == 2:
+                return {"Viola", "Violin II"}
+            if abs(bar_idx - climax) <= 2:
+                return all_voices
+            if bar_idx >= n - 2:
+                return {"Viola", "Violin II"}
+            return all_voices
+
+        # A_prime: full open (contrast with A), coda thins out.
+        if self._in_coda(plan, bar_idx):
+            # Coda: gradual exit — V1 first, then V2, then viola.
+            coda_phrase = next(p for p in plan.phrases if p.role == "coda")
+            offset = bar_idx - coda_phrase.start
+            if offset == 0:
+                return {"Viola", "Violin II"}
+            if offset == 1:
+                return {"Viola"}
+            return set()
+        return all_voices
 
     def _inner_figuration_for_bar(
         self,
@@ -666,24 +886,21 @@ class ArtComposer:
         bar_idx: int,
         n: int,
     ) -> str:
-        # Last bar of any section: tutti sustained for the cadence.
+        if self._in_coda(plan, bar_idx):
+            return "fade"
         if bar_idx == n - 1 or bar_idx == n - 2:
             return "sustained"
 
         if plan.name == "A":
-            # Mostly sustained, with a gentle pulse mid-section.
             return "pulsing" if 4 <= bar_idx < 8 and bar_idx % 2 == 0 else "sustained"
 
         if plan.name == "B":
-            # Sustained with mid-bar swell into climax.
             climax_bar = max(1, int(round((1.0 / PHI) * (n - 1))))
             if abs(bar_idx - climax_bar) <= 1:
                 return "pulsing"
             return "sustained"
 
-        # A': broken-chord cascade except the coda (last 3 bars) which fades.
-        if bar_idx >= n - 3:
-            return "fade"
+        # A_prime body: broken-chord cascade.
         if bar_idx % 4 in (0, 2):
             return "broken"
         return "sustained"
@@ -695,44 +912,33 @@ class ArtComposer:
         pitch: Pitch,
         beats: float,
     ) -> List[Note]:
-        """One single-voice inner-voice figure summing to ``beats``."""
         if figuration == "sustained":
             return [Note(pitch, beats)]
 
         if figuration == "pulsing":
-            # quarter pulses: in 3/4 -> 3 quarter notes. Fewer if seg < bar.
             count = max(1, int(round(beats / 1.0)))
             d = beats / count
             return [Note(pitch, d) for _ in range(count)]
 
         if figuration == "broken":
-            # Cascade: V1 (vidx 3) on beat 1 only, V2 (vidx 2) on beats 2-3,
-            # Viola (vidx 1) sustained whole. Heard together = harp-like roll.
-            if vidx == 3:  # Violin I — top of cascade, beat 1 entry
+            if vidx == 3:
                 return [Note(pitch, beats / 3.0), Note(None, 2.0 * beats / 3.0)]
-            if vidx == 2:  # Violin II — beat 2 entry, sustained to end
+            if vidx == 2:
                 return [Note(None, beats / 3.0), Note(pitch, 2.0 * beats / 3.0)]
-            # Viola — full sustain underneath
             return [Note(pitch, beats)]
 
         if figuration == "fade":
-            # Coda figure: short note, then rest the rest of the bar.
-            # Each voice plays fewer notes the higher it sits.
             if vidx == 3:
-                return [Note(None, beats)]                     # silent
+                return [Note(None, beats)]
             if vidx == 2:
                 return [Note(pitch, beats / 3.0), Note(None, 2.0 * beats / 3.0)]
             return [Note(pitch, 2.0 * beats / 3.0), Note(None, beats / 3.0)]
 
-        # default
         return [Note(pitch, beats)]
 
     @staticmethod
     def _nearest_pc(pc: PitchClass, anchor: Pitch) -> Pitch:
-        """Octave of ``pc`` whose MIDI number is closest to ``anchor``."""
         target_midi = anchor.midi_number()
-        # The pitch class octave-nearest to anchor: ``target_midi // 12``
-        # then refine by ±12 if necessary.
         cand = Pitch(pc, anchor.octave)
         best = cand
         best_diff = abs(cand.midi_number() - target_midi)
@@ -777,79 +983,72 @@ class ArtComposer:
             if bar_chord[i] is None:
                 bar_chord[i] = bar_chord[max(0, i - 1)] or plan.chords[0]
 
-        climax_bar = max(2, min(n - 2, int(round((1.0 / PHI) * (n - 1)))))
-        mid_bar = n // 2
+        climax_bar = self._climax_bar(plan)
         is_a_prime = (plan.name == "A_prime")
 
         per_bar: List[List[Note]] = []
         prev_pitch: Pitch | None = None
+        recent: List[Pitch] = []
+        repeat_count = 0
 
         for bar_idx in range(n):
             chord = bar_chord[bar_idx]
             scale = scale_asc if bar_idx <= climax_bar else scale_desc
+            in_coda = self._in_coda(plan, bar_idx)
 
-            # Decide rhythm template by phrase position + section.
             template_name = self._melody_template(
-                plan.name, bar_idx, n, climax_bar, is_a_prime,
+                plan.name, bar_idx, n, climax_bar, is_a_prime, in_coda,
             )
             template = RHYTHM_TEMPLATES[template_name]
             durs: Tuple[float, ...] = template["durs"]
             rest_idxs = set(template["rests"])
             n_pitch_slots = sum(1 for i in range(len(durs)) if i not in rest_idxs)
 
-            # Soloist silent on coda (last bar of A' before final): make it sparse.
-            # Final bar = held tonic on scale degree 1.
+            # Final bar — held tonic.
             if bar_idx == n - 1:
-                tonic_pc = plan.key.root
-                root_octave = 5 if not is_a_prime else 5
-                pitch = Pitch(tonic_pc, root_octave)
-                pitch = self._clip_violin(pitch)
-                if prev_pitch is not None:
-                    pitch = self._nearest_pc(tonic_pc, prev_pitch)
-                    pitch = self._clip_violin(pitch)
-                per_bar.append([Note(pitch, beats_per_bar)])
-                prev_pitch = pitch
-                continue
-
-            # Coda: very last 2 bars of A' use sparse "fade" / "after_breath".
-            if is_a_prime and bar_idx >= n - 3:
                 tonic_pc = plan.key.root
                 pitch = Pitch(tonic_pc, 5)
                 if prev_pitch is not None:
                     pitch = self._nearest_pc(tonic_pc, prev_pitch)
                 pitch = self._clip_violin(pitch)
-                # Sparse: rest + held note
-                if bar_idx == n - 3:
-                    per_bar.append([
-                        Note(None, 1.0),
-                        Note(pitch, 2.0, tie=True),
-                    ])
-                else:  # n-2 — held echo
-                    per_bar.append([Note(pitch, beats_per_bar)])
+                per_bar.append([Note(pitch, beats_per_bar)])
                 prev_pitch = pitch
                 continue
 
-            # Choose motif transformation.
+            # Coda bars — sparse, dissolving toward the held tonic.
+            if in_coda:
+                tonic_pc = plan.key.root
+                base = prev_pitch if prev_pitch else Pitch(tonic_pc, 5)
+                pitch = self._nearest_pc(tonic_pc, base)
+                pitch = self._clip_violin(pitch)
+                # Sparse: rest + sustained note.
+                per_bar.append([
+                    Note(None, 1.0),
+                    Note(pitch, 2.0, tie=True),
+                ])
+                prev_pitch = pitch
+                continue
+
+            # Choose motif transformation by bar position.
+            mid_bar = n // 2
             if bar_idx < mid_bar:
                 m = self.seed_motif if bar_idx % 2 == 0 else self.seed_motif.invert()
             else:
                 m = (self.seed_motif.retrograde() if bar_idx % 2 == 0
                      else self.seed_motif.retrograde_inversion())
 
-            # Octave: A in 5, B drifts up, A' starts a 5th higher than A.
             base_octave = 5
             if is_a_prime:
                 base_octave = 6 if bar_idx <= climax_bar else 5
             elif plan.name == "B":
-                base_octave = 5 if bar_idx <= climax_bar else 5
+                base_octave = 5
             else:
                 base_octave = 5 if bar_idx <= climax_bar else 4
 
-            # Per-section register floor — A' must sit above the A statement.
             register_floor = {
-                "A":       60,  # C4
-                "B":       62,  # D4
-                "A_prime": 72,  # C5 (one full octave above A)
+                "A":       60,
+                "B":       62,
+                "A_prime": 72,
             }.get(plan.name, 55)
 
             root_pc = chord.root() if hasattr(chord, "root") else next(iter(chord.pitch_classes))
@@ -859,7 +1058,7 @@ class ArtComposer:
             pitches = [self._snap_to_scale(p, scale) for p in raw]
             pitches = [self._clip_violin(p) for p in pitches]
 
-            # Smooth across barlines (one-octave window).
+            # Smooth across barlines.
             if prev_pitch is not None and pitches:
                 while pitches[0].midi_number() - prev_pitch.midi_number() > 9:
                     pitches = [p + (-12) for p in pitches]
@@ -867,7 +1066,7 @@ class ArtComposer:
                     pitches = [p + 12 for p in pitches]
                 pitches = [self._clip_violin(p) for p in pitches]
 
-            # Enforce the section's register floor so A' stays in the upper register.
+            # Lift into the section's register floor.
             lifted: List[Pitch] = []
             for p in pitches:
                 while p.midi_number() < register_floor and p.midi_number() + 12 <= VIOLIN_MAX_MIDI:
@@ -875,9 +1074,8 @@ class ArtComposer:
                 lifted.append(self._clip_violin(p))
             pitches = lifted
 
-            # Trim or pad to n_pitch_slots.
+            # Trim/pad to slot count.
             if len(pitches) > n_pitch_slots:
-                # Take the most expressive pitches — keep first and last, drop middles.
                 if n_pitch_slots == 1:
                     pitches = [pitches[0]]
                 elif n_pitch_slots == 2:
@@ -887,7 +1085,6 @@ class ArtComposer:
                 else:
                     pitches = pitches[:n_pitch_slots]
             elif len(pitches) < n_pitch_slots:
-                # Add a passing tone or repeat the last.
                 while len(pitches) < n_pitch_slots:
                     if len(pitches) >= 2:
                         a, b = pitches[-2], pitches[-1]
@@ -900,20 +1097,65 @@ class ArtComposer:
                                 continue
                     pitches.append(pitches[-1])
 
-            # Climax bar: appoggiatura — leap up by a 6th into the second slot.
-            if bar_idx == climax_bar and len(pitches) >= 2:
-                top = pitches[-1] + 9 if (pitches[-1] + 9).midi_number() <= VIOLIN_MAX_MIDI else pitches[-1]
-                top = self._clip_violin(top)
-                pitches[-1] = top
-
-            # Cadence approach: at the bar before final, end on the leading tone.
+            # Cadence bar: end on the leading tone (resolves to tonic on next).
             if bar_idx == n - 2 and pitches:
                 lt_pc = plan.key.root.transpose(-1)
                 lt_pitch = self._nearest_pc(lt_pc, pitches[-1])
                 lt_pitch = self._clip_violin(lt_pitch)
                 pitches[-1] = lt_pitch
 
-            # Lay out: assemble notes and rests per template.
+            # Information-content selection: rerank candidates around each
+            # pitch and pick the one that best targets the surprise sweet spot.
+            ic_ctx = info.Context(
+                chord=chord, scale=scale,
+                recent=tuple(recent[-4:]),
+                repeat_count=repeat_count,
+            )
+            for pi in range(len(pitches)):
+                cands = self._neighbour_candidates(pitches[pi], scale, register_floor)
+                if cands:
+                    pitches[pi] = info.select_best(cands, ic_ctx)
+                    pitches[pi] = self._clip_violin(pitches[pi])
+                # Update context as we progress within the bar.
+                if recent and recent[-1].midi_number() == pitches[pi].midi_number():
+                    repeat_count += 1
+                else:
+                    repeat_count = 0
+                recent.append(pitches[pi])
+                ic_ctx = info.Context(
+                    chord=chord, scale=scale,
+                    recent=tuple(recent[-4:]),
+                    repeat_count=repeat_count,
+                )
+
+            # Insert passing tones between melodic 3rds (NCT integration).
+            pitches = nct.add_passing_tones(pitches, [chord] * len(pitches), scale)
+            pitches = [self._clip_violin(p) for p in pitches]
+            # Trim back to slot count after passing-tone expansion.
+            if len(pitches) > n_pitch_slots:
+                pitches = pitches[:n_pitch_slots]
+
+            # Beat-2 upper-neighbor on lyrical bars (NCT).
+            if (template_name in ("lyrical", "held", "long_short")
+                    and len(pitches) >= 2
+                    and bar_idx not in (climax_bar, n - 2)):
+                cur = pitches[1] if len(pitches) > 1 else pitches[0]
+                upper = self._upper_scale_neighbour(cur, scale)
+                upper = self._clip_violin(upper)
+                # Replace beat-2 with neighbour, keep its pitch as the resolution.
+                pitches = list(pitches)
+                pitches[1] = upper
+
+            # Climax bar appoggiatura — leap up by a 6th, snapped to scale.
+            if bar_idx == climax_bar and len(pitches) >= 2:
+                raw_top = pitches[-1] + 9
+                if raw_top.midi_number() > VIOLIN_MAX_MIDI:
+                    raw_top = pitches[-1]
+                top = self._snap_to_scale(raw_top, scale)
+                top = self._clip_violin(top)
+                pitches[-1] = top
+
+            # Layout into Notes per template.
             notes: List[Note] = []
             p_iter = iter(pitches)
             for i, d in enumerate(durs):
@@ -926,7 +1168,6 @@ class ArtComposer:
                     else:
                         notes.append(Note(p, d))
 
-            # Track last pitch.
             for nb in reversed(notes):
                 if nb.pitch is not None:
                     prev_pitch = nb.pitch
@@ -935,22 +1176,26 @@ class ArtComposer:
 
         return per_bar
 
-    @staticmethod
     def _melody_template(
+        self,
         section_name: str,
         bar_idx: int,
         n: int,
         climax_bar: int,
         is_a_prime: bool,
+        in_coda: bool,
     ) -> str:
-        in_phrase = bar_idx % 4
-        is_phrase_end = (in_phrase == 3) and bar_idx < n - 2
-
-        # The bar before the section cadence: clear ascent/lead-in.
+        if in_coda:
+            return "fade"
         if bar_idx == n - 2:
             return "ascent"
         if bar_idx == climax_bar:
             return "syncopated"
+
+        # Phrase end (one bar before the cadence at start of next phrase) gets a breath.
+        in_phrase = bar_idx % 4
+        is_phrase_end = (in_phrase == 3) and bar_idx < n - 2
+
         if is_phrase_end:
             return "breath"
 
@@ -970,10 +1215,191 @@ class ArtComposer:
 
         # A'
         if in_phrase == 0:
-            return "lyrical" if not is_a_prime else "appoggiatura"
+            return "appoggiatura" if is_a_prime else "lyrical"
         if in_phrase == 1:
             return "flowing"
         return "long_short"
+
+    def _climax_bar(self, plan: ArtSectionPlan) -> int:
+        """Golden-ratio bar inside the section."""
+        # Use last non-coda phrase to pick the climax inside the body.
+        body_end = plan.bars - 1
+        for ph in plan.phrases:
+            if ph.role == "coda":
+                body_end = ph.start - 1
+                break
+        body_len = body_end + 1
+        return max(2, min(body_end - 1, int(round((1.0 / PHI) * (body_len - 1)))))
+
+    # ------------------------------------------------ peak management
+    def _enforce_peak(
+        self,
+        plan: ArtSectionPlan,
+        melody: List[List[Note]],
+        beats_per_bar: float,
+    ) -> List[List[Note]]:
+        # The composing scale used by the climax bar (asc form).
+        scale, _ = self._scales_for(plan.key)
+        return self._enforce_peak_with_scale(plan, melody, scale)
+
+    def _enforce_peak_with_scale(
+        self,
+        plan: ArtSectionPlan,
+        melody: List[List[Note]],
+        scale: Scale,
+    ) -> List[List[Note]]:
+        """Force ONE highest pitch per section at the climax bar.
+
+        Other bars get clamped one semitone below the climax peak. The
+        climax peak itself is approached stepwise from below and followed
+        by a descent.
+        """
+        if not melody:
+            return melody
+        climax = self._climax_bar(plan)
+        # Find current climax pitch.
+        climax_notes = [n for n in melody[climax] if n.pitch is not None]
+        if not climax_notes:
+            return melody
+        # Promote the LAST pitch in the climax bar to be the peak (strong-beat
+        # placement is hard in 3/4 with our templates — beat 1 of climax is
+        # already the start; the peak itself is the highest point we set on
+        # the climax bar).
+        peak_idx = max(range(len(climax_notes)),
+                       key=lambda k: climax_notes[k].pitch.midi_number())
+        peak_pitch = climax_notes[peak_idx].pitch
+
+        # Lift the peak to a register where it stands out: at least +3
+        # semitones above the highest other note across the section.
+        max_other = 0
+        for i, bar in enumerate(melody):
+            if i == climax:
+                continue
+            for n in bar:
+                if n.pitch is not None:
+                    max_other = max(max_other, n.pitch.midi_number())
+        if peak_pitch.midi_number() <= max_other + 1:
+            target = max_other + 3
+            while peak_pitch.midi_number() < target and (peak_pitch + 12).midi_number() <= VIOLIN_MAX_MIDI:
+                peak_pitch = peak_pitch + 12
+            peak_pitch = self._clip_violin(peak_pitch)
+
+        # Clamp every OTHER bar's peak to be strictly below the climax peak.
+        peak_midi = peak_pitch.midi_number()
+        new_melody = [list(bar) for bar in melody]
+        for i, bar in enumerate(new_melody):
+            if i == climax:
+                continue
+            for j, nn in enumerate(bar):
+                if nn.pitch is not None and nn.pitch.midi_number() >= peak_midi:
+                    shifted = nn.pitch + (-12)
+                    while shifted.midi_number() >= peak_midi:
+                        shifted = shifted + (-12)
+                    bar[j] = Note(self._clip_violin(shifted), nn.duration,
+                                  tie=nn.tie, ornament=nn.ornament)
+
+        # Replace climax peak with the lifted pitch.
+        cb = list(new_melody[climax])
+        # Track which pitch index in cb corresponds to peak_idx in climax_notes.
+        non_rest_indices = [k for k, nn in enumerate(cb) if nn.pitch is not None]
+        if peak_idx < len(non_rest_indices):
+            real = non_rest_indices[peak_idx]
+            cb[real] = Note(peak_pitch, cb[real].duration,
+                            tie=cb[real].tie, ornament=cb[real].ornament)
+
+        # Approach by scale-step from below (one diatonic step under the peak).
+        approach_pitch = self._lower_scale_neighbour(peak_pitch, scale)
+        approach_pitch = self._clip_violin(approach_pitch)
+        if peak_idx > 0 and peak_idx - 1 < len(non_rest_indices):
+            approach_real = non_rest_indices[peak_idx - 1]
+            if approach_pitch.midi_number() < peak_midi:
+                cb[approach_real] = Note(approach_pitch, cb[approach_real].duration,
+                                         tie=cb[approach_real].tie,
+                                         ornament=cb[approach_real].ornament)
+        else:
+            # Modify the last note of the previous bar instead.
+            if climax > 0 and new_melody[climax - 1]:
+                prev_bar = list(new_melody[climax - 1])
+                for k in range(len(prev_bar) - 1, -1, -1):
+                    if prev_bar[k].pitch is not None:
+                        if approach_pitch.midi_number() < peak_midi:
+                            prev_bar[k] = Note(approach_pitch, prev_bar[k].duration,
+                                               tie=prev_bar[k].tie,
+                                               ornament=prev_bar[k].ornament)
+                        break
+                new_melody[climax - 1] = prev_bar
+
+        # Descent: pitches AFTER the peak step diatonically downward.
+        cur = peak_pitch
+        for k in range(peak_idx + 1, len(non_rest_indices)):
+            cur = self._lower_scale_neighbour(cur, scale)
+            below = self._clip_violin(cur)
+            real = non_rest_indices[k]
+            cb[real] = Note(below, cb[real].duration,
+                            tie=cb[real].tie, ornament=cb[real].ornament)
+        new_melody[climax] = cb
+        return new_melody
+
+    def _neighbour_candidates(
+        self,
+        pitch: Pitch,
+        scale: Scale,
+        register_floor: int,
+    ) -> List[Pitch]:
+        """Generate up to 5 candidate pitches around ``pitch`` for IC selection."""
+        cands: List[Pitch] = [pitch]
+        # Adjacent scale tones above and below.
+        cands.append(self._upper_scale_neighbour(pitch, scale))
+        cands.append(self._lower_scale_neighbour(pitch, scale))
+        # Same pitch +/- octave when in range (rare candidate).
+        plus = pitch + 12
+        if plus.midi_number() <= VIOLIN_MAX_MIDI:
+            cands.append(plus)
+        minus = pitch + (-12)
+        if minus.midi_number() >= max(register_floor - 12, VIOLIN_MIN_MIDI):
+            cands.append(minus)
+        # Filter to in-range and dedupe by midi.
+        seen = set()
+        unique: List[Pitch] = []
+        for c in cands:
+            c2 = self._clip_violin(c)
+            if c2.midi_number() < register_floor - 12:
+                continue
+            if c2.midi_number() in seen:
+                continue
+            seen.add(c2.midi_number())
+            unique.append(c2)
+        return unique
+
+    @staticmethod
+    def _upper_scale_neighbour(p: Pitch, scale: Scale) -> Pitch:
+        offsets = list(scale.intervals)
+        cur_off = (p.pitch_class.value - scale.tonic.value) % 12
+        if cur_off in offsets:
+            idx = offsets.index(cur_off)
+        else:
+            idx = min(range(len(offsets)), key=lambda k: abs(offsets[k] - cur_off))
+        nxt = offsets[(idx + 1) % len(offsets)]
+        new_pc = scale.tonic.transpose(nxt)
+        new_pitch = Pitch(new_pc, p.octave)
+        if new_pitch.midi_number() <= p.midi_number():
+            new_pitch = Pitch(new_pc, p.octave + 1)
+        return new_pitch
+
+    @staticmethod
+    def _lower_scale_neighbour(p: Pitch, scale: Scale) -> Pitch:
+        offsets = list(scale.intervals)
+        cur_off = (p.pitch_class.value - scale.tonic.value) % 12
+        if cur_off in offsets:
+            idx = offsets.index(cur_off)
+        else:
+            idx = min(range(len(offsets)), key=lambda k: abs(offsets[k] - cur_off))
+        prv = offsets[(idx - 1) % len(offsets)]
+        new_pc = scale.tonic.transpose(prv)
+        new_pitch = Pitch(new_pc, p.octave)
+        if new_pitch.midi_number() >= p.midi_number():
+            new_pitch = Pitch(new_pc, p.octave - 1)
+        return new_pitch
 
     @staticmethod
     def _snap_to_scale(p: Pitch, scale: Scale) -> Pitch:
@@ -998,17 +1424,15 @@ class ArtComposer:
 
     # =========================================================== dynamics
     def _dynamic_plan(self, plan: ArtSectionPlan) -> List[List[Tuple[float, str]]]:
-        """Per-bar list of (beat_offset, marking) tuples for the bar's dynamics."""
         n = plan.bars
         out: List[List[Tuple[float, str]]] = [[] for _ in range(n)]
         if n == 0:
             return out
 
-        climax = max(2, min(n - 2, int(round((1.0 / PHI) * (n - 1)))))
+        climax = self._climax_bar(plan)
 
-        # Section profiles. Stops bracket the climax so the bar itself is free
-        # to take a `\sfz` accent without colliding with a hairpin.
         if plan.name == "A":
+            # A: pp → mp arc (intimate, growing).
             stops = [(0, "pp"), (4, "mp"), (8, "p"), (n - 1, "mp")]
         elif plan.name == "B":
             stops = [
@@ -1018,8 +1442,10 @@ class ArtComposer:
                 (min(n - 2, climax + 1), "mf"),
                 (n - 2, "p"),
             ]
-        else:  # A_prime
-            stops = [(0, "mp"), (4, "f"), (8, "p"), (n - 3, "pp")]
+        else:
+            # A_prime: mf → pp (inverted from A — descending arc).
+            stops = [(0, "mf"), (3, "f"), (max(4, climax + 1), "mp"),
+                     (n - 4, "p"), (n - 2, "pp")]
 
         clean: List[Tuple[int, str]] = []
         seen: set[int] = set()
@@ -1045,8 +1471,7 @@ class ArtComposer:
                 elif b_lvl < a_lvl:
                     out[b].append((0.0, "diminuendo"))
 
-        # `\sfz` on a bar with no other dynamic so LilyPond doesn't warn about
-        # conflicting absolute-dynamic events.
+        # sfz at the climax (bar with no other dynamic).
         if plan.name == "B":
             for cand in (climax, climax + 1, climax - 1):
                 if 0 <= cand < n and not out[cand]:
@@ -1072,8 +1497,6 @@ class ArtComposer:
         dyn: List[Tuple[float, str]],
         beats_per_bar: float,
     ) -> None:
-        # Tutti dynamics (level changes + hairpins) apply to every voice;
-        # `\sfz` is reserved for the soloist so it pops out of the texture.
         tutti_dyn = [(o, m) for o, m in dyn if m != "sfz"]
 
         solo = bar.add_voice("Solo Violin")
